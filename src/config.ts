@@ -121,6 +121,7 @@ export interface AppConfig {
   experimentalBiggerContext: boolean;
   composerPredictionsEnabled: boolean;
   experimentalSkillAttachments: boolean;
+  experimentalContextAsFile: boolean;
   experimentalFreshConversationPerTurn: boolean;
   useTemporaryChats: boolean;
   /** Optional canonical ChatGPT Project page URL for new saved chats; requires useTemporaryChats=false. */
@@ -257,6 +258,7 @@ export function defaultConfig(mode: RuntimeMode = "browser-only"): AppConfig {
     experimentalBiggerContext: false,
     composerPredictionsEnabled: true,
     experimentalSkillAttachments: false,
+    experimentalContextAsFile: false,
     experimentalFreshConversationPerTurn: false,
     useTemporaryChats: true,
     zeroRiskProEnabled: false,
@@ -569,6 +571,10 @@ function parseConfig(value: unknown, path: string): AppConfig {
     }
   }
   const experimentalSkillAttachments = parsed.experimentalSkillAttachments === true;
+  if (parsed.experimentalContextAsFile !== undefined && typeof parsed.experimentalContextAsFile !== "boolean") {
+    throw new Error(`Invalid experimentalContextAsFile in ${path}`);
+  }
+  const experimentalContextAsFile = parsed.experimentalContextAsFile === true;
   if (parsed.composerPredictionsEnabled !== undefined && typeof parsed.composerPredictionsEnabled !== "boolean") {
     throw new Error(`Invalid composerPredictionsEnabled in ${path}`);
   }
@@ -604,6 +610,7 @@ function parseConfig(value: unknown, path: string): AppConfig {
     experimentalBiggerContext,
     composerPredictionsEnabled,
     experimentalSkillAttachments,
+    experimentalContextAsFile,
     experimentalFreshConversationPerTurn,
     useTemporaryChats: parsed.useTemporaryChats !== false,
     ...(chatgptProjectUrl ? { chatgptProjectUrl } : {}),
@@ -663,6 +670,7 @@ export function providerConfig(config: AppConfig): CodexProviderConfig {
       proAvailable: manual ? false : config.proAvailable,
       experimentalBiggerContext: manual ? false : config.experimentalBiggerContext,
       experimentalSkillAttachments: manual ? false : config.experimentalSkillAttachments,
+      experimentalContextAsFile: manual ? false : config.experimentalContextAsFile,
       experimentalFreshConversationPerTurn: !manual && config.experimentalFreshConversationPerTurn === true,
       useTemporaryChats: config.useTemporaryChats,
       ...(config.chatgptProjectUrl ? { chatgptProjectUrl: config.chatgptProjectUrl } : {}),

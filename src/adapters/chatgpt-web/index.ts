@@ -383,6 +383,10 @@ export function createChatGptWebAdapter(
   if (experimentalSkillAttachments && provider.chatgptWeb?.browserInteractionMode === "manual") {
     throw new Error("Skills as files is unavailable in Zero Risk mode");
   }
+  const experimentalContextAsFile = provider.chatgptWeb?.experimentalContextAsFile;
+  if (experimentalContextAsFile !== undefined && typeof experimentalContextAsFile !== "boolean") {
+    throw new Error("ChatGPT context-as-file preference must be a boolean");
+  }
   const experimentalBiggerContext = provider.chatgptWeb?.experimentalBiggerContext;
   if (experimentalBiggerContext !== undefined && typeof experimentalBiggerContext !== "boolean") {
     throw new Error("ChatGPT Bigger Context preference must be a boolean");
@@ -482,6 +486,7 @@ export function createChatGptWebAdapter(
       const compile = experimentalBiggerContext ? compileBiggerContextPrompt : compileChatGptWebPrompt;
       return compile(input, turnCapabilities, turnToken, {
         appName: worker.appName, includeContextTokenBreakdown: true, captureLunaCheckpoint, experimentalSkillAttachments,
+        experimentalContextAsFile,
         multipartTransactionId: transactionId,
       });
     };

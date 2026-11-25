@@ -309,6 +309,7 @@ export interface CodexProviderConfig {
     /** Experimental transport: adapt one context across one, two, or six ChatGPT messages. */
     experimentalBiggerContext?: boolean;
     experimentalSkillAttachments?: boolean;
+    experimentalContextAsFile?: boolean;
     /** Explicitly rebuild each automatic turn in a fresh browser conversation. */
     experimentalFreshConversationPerTurn?: boolean;
     /** Explicit opt-in; ordinary chats remain the default. */

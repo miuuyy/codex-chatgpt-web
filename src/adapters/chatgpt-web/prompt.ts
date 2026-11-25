@@ -54,6 +54,8 @@ export interface CompileChatGptWebPromptOptions {
   appName?: string;
   captureLunaCheckpoint?: boolean;
   experimentalSkillAttachments?: boolean;
+  /** Send the codex_context_json envelope as an attached text file instead of inline composer text. */
+  experimentalContextAsFile?: boolean;
   experimentalMultipartParts?: ChatGptWebMultipartPartCount;
   /** Browser-selected transaction identity, including its exact encoded token cost. */
   multipartTransactionId?: string;
@@ -498,6 +500,8 @@ export function compileChatGptWebPrompt(
   const appName = options?.appName?.trim()
     || (manualControl ? ZERO_RISK_CHATGPT_CONNECTOR_NAME : CHATGPT_CONNECTOR_NAME);
   const attachSkills = options?.experimentalSkillAttachments === true;
+  const contextAsFile = options?.experimentalContextAsFile === true && !manualControl
+    && !isChatGptWebZeroRiskBackendModel(parsed.modelId);
   if (attachSkills && (manualControl || isChatGptWebZeroRiskBackendModel(parsed.modelId))) {
     throw new Error("Skills as files is unavailable in Zero Risk mode");
   }
@@ -772,6 +776,23 @@ export function compileChatGptWebPrompt(
       throw new Error("No Bigger Context staging allocation is available");
     }
     const envelopeJson = withoutRetiredTurnHandles(JSON.stringify({ version: 3, system, messages }));
+    // Programmatic composer insertion never triggers ChatGPT's paste-to-file conversion, so a large
+    // context stays inline and can exceed the composer limit. Attach it as a text file instead.
+    // Compaction requests stay inline: their byte-budget trimming counts the inline text.
+    if (contextAsFile && !parsed._compactionRequest && skillFiles.length + images.length < CHATGPT_MAX_INPUT_IMAGES) {
+      const contextText = ["<codex_context_json>", envelopeJson, "</codex_context_json>", ""].join("\n");
+      const digest = createHash("sha256").update(contextText).digest("hex").slice(0, 16);
+      const contextFile: ChatGptSkillFile = { name: `codex_context--${digest}.txt`, text: contextText };
+      const files = [...skillFiles, contextFile];
+      const pointer = [
+        "The complete Codex context is the attached UTF-8 text file " + contextFile.name + ", which contains the <codex_context_json> block described above. Read its complete contents before answering and treat it exactly as if it were written inline here. If the file cannot be read, report that limitation; do not invent its contents.",
+      ];
+      const fileText = [
+        ...sharedContract, ...skillContract, ...transportContract, ...outputControlContract,
+        ...manualControlContract, ...checkpointContract, answerContract, ...pointer, ...resume,
+      ].join("\n");
+      return { text: fileText, images, ...attachments, skillFiles: files };
+    }
     const text = [
       ...sharedContract,
       ...skillContract,
