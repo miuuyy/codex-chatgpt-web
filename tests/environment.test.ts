@@ -195,6 +195,41 @@ describe("trusted current Codex environment envelope", () => {
       expect(store.resolve(next)).toEqual(expected);
     });
 
+    function toolOutputPageContextWire() {
+      const wire = pageContextWire();
+      const output = (id: string, name: string, text: string) => ({
+        type: "function_call_output", id, name, namespace: "agent", output: text,
+        internal_chat_message_metadata_passthrough: { turn_id: "turn_current" },
+      });
+      // Replace the page message with the tool-output form emitted by newer Codex Desktop.
+      wire.input.splice(2, 1,
+        output("fco_page", "codex_apps_open_page", '{"page_id":null}') as never,
+        output("fco_part", "codex_apps_selected_page_part_1_of_1", "Companion Page snapshot part 1 of 1: {}") as never,
+      );
+      return wire;
+    }
+
+    test("open-page tool outputs do not hide the environment envelope", () => {
+      const wire = toolOutputPageContextWire();
+      const parsed = parseRequest(wire);
+      expect(extractChatGptTurnEnvironment(parsed).cwd).toBe(root);
+      expect(extractChatGptTurnUserRevision(parsed)).toEqual(wire.input.at(-1)!.content);
+    });
+
+    test("unprovenanced or call-bound page-named tool outputs cannot bridge the environment gap", () => {
+      for (const mutation of [
+        { id: undefined },
+        { call_id: "call_1" },
+        { name: "other_tool" },
+        { internal_chat_message_metadata_passthrough: { turn_id: "turn_other" } },
+        { internal_chat_message_metadata_passthrough: undefined },
+      ]) {
+        const wire = toolOutputPageContextWire();
+        Object.assign(wire.input[2]!, mutation);
+        expect(() => extractChatGptTurnEnvironment(parseRequest(wire))).toThrow("missing cwd");
+      }
+    });
+
     test("a trailing native page item keeps the actual user revision and execution key", () => {
       const wire = pageContextWire();
       const parsed = parseRequest(wire);

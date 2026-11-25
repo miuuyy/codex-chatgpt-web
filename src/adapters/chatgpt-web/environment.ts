@@ -197,6 +197,17 @@ function isNativeOpenPageContext(item: Record<string, unknown> | undefined): boo
   return Array.isArray(kinds) && kinds.length === 1 && kinds[0] === "additional_content.codex_apps_open_page";
 }
 
+/**
+ * Newer Codex Desktop injects open-page context as synthetic tool outputs (no call_id)
+ * instead of user messages. They carry the turn's id and are never instructions.
+ */
+function isNativeOpenPageToolOutput(item: Record<string, unknown> | undefined): boolean {
+  if (item?.type !== "function_call_output" || item.call_id !== undefined
+    || typeof item.id !== "string" || !item.id || !itemTurnId(item)?.trim()) return false;
+  return typeof item.name === "string"
+    && (item.name === "codex_apps_open_page" || /^codex_apps_selected_page_part_\d+_of_\d+$/.test(item.name));
+}
+
 function compactionSummaryMessage(value: Record<string, unknown>): boolean {
   if (value.type !== "message" || value.role !== "user") return false;
   const text = rawMessageText(value).trim();
@@ -608,7 +619,8 @@ function environmentBeforeUser(input: unknown[], userIndex: number, expectedTurn
 
   let candidateIndex = userIndex - 1;
   let candidate = record(input[candidateIndex]);
-  while (candidate?.type === "message" && (candidate.role === "developer" || isNativeOpenPageContext(candidate))) {
+  while (isNativeOpenPageToolOutput(candidate)
+    || (candidate?.type === "message" && (candidate.role === "developer" || isNativeOpenPageContext(candidate)))) {
     const developerTurnId = itemTurnId(candidate);
     if (developerTurnId !== userTurnId) return undefined;
     candidateIndex -= 1;
@@ -775,10 +787,11 @@ function canonicalMetadataEnvironmentBefore(
 
   let candidateIndex = anchorIndex - 1;
   let candidate = record(input[candidateIndex]);
-  while (candidate?.type === "message" && (candidate.role === "developer"
-    || compactionSummaryMessage(candidate) || isNativeOpenPageContext(candidate))) {
+  while (isNativeOpenPageToolOutput(candidate)
+    || (candidate?.type === "message" && (candidate.role === "developer"
+      || compactionSummaryMessage(candidate) || isNativeOpenPageContext(candidate)))) {
     const developerTurnId = itemTurnId(candidate);
-    const serverOwnedId = typeof candidate.id === "string" && candidate.id.length > 0;
+    const serverOwnedId = typeof candidate?.id === "string" && candidate.id.length > 0;
     if (developerTurnId === undefined ? !serverOwnedId : developerTurnId !== metadataTurnId) return undefined;
     candidateIndex -= 1;
     candidate = record(input[candidateIndex]);
