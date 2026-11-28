@@ -66,6 +66,12 @@ const SESSION_ARTIFACT_FILES = [
   "Last Tabs",
 ] as const;
 
+const CHROMIUM_SINGLETON_FILES = [
+  "SingletonLock",
+  "SingletonSocket",
+  "SingletonCookie",
+] as const;
+
 export function isAllowedChromeSessionHost(
   rawHostname: string,
   allowedRootDomains: readonly string[] = DEFAULT_CHROME_COOKIE_ROOT_DOMAINS,
@@ -100,6 +106,12 @@ export function removeTemporaryChromeTabSessions(profileDir: string): void {
   rmSync(join(defaultProfile, "Sessions"), { recursive: true, force: true });
   for (const name of SESSION_ARTIFACT_FILES) {
     rmSync(join(defaultProfile, name), { force: true });
+  }
+}
+
+export function removeStaleChromeLockfiles(profileDir: string): void {
+  for (const name of CHROMIUM_SINGLETON_FILES) {
+    rmSync(join(profileDir, name), { force: true });
   }
 }
 
@@ -156,6 +168,7 @@ export async function extractChromeProfileSession(options: {
     throw new Error(`Google Chrome executable was not found: ${executablePath}`);
   }
 
+  removeStaleChromeLockfiles(profileDir);
   removeTemporaryChromeTabSessions(profileDir);
 
   const timeoutMs = options.timeoutMs ?? 30_000;

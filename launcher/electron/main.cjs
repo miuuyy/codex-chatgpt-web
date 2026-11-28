@@ -636,8 +636,13 @@ async function start() {
     publishOperation,
     supervisor: runtimeSupervisor,
   });
+  const legacyChromeTempRoot = path.join(launcherUserData, "chrome-login-tmp");
+  try {
+    fs.rmSync(legacyChromeTempRoot, { recursive: true, force: true });
+  } catch {}
   const externalChromeLogin = new ExternalChromeLoginService({
-    tempRoot: path.join(launcherUserData, "chrome-login-tmp"),
+    profilesRoot: path.join(launcherUserData, "chrome-login-profiles"),
+    tempRoot: legacyChromeTempRoot,
     runExtractor: runChromeSessionExtractor,
     logger,
     onStateChanged: () => {

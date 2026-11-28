@@ -603,6 +603,7 @@ class BrowserHost {
     if (removed.partition && session && typeof session.fromPartition === "function") {
       await session.fromPartition(removed.partition)?.clearStorageData?.().catch(() => {});
     }
+    await this.externalChromeLogin?.deleteProfile?.(providerObj.id, normalizedId);
     this._persistProviderProfiles(providerObj);
     this.writeDescriptor();
     const snap = this.snapshot();
@@ -1738,6 +1739,10 @@ class BrowserHost {
         status: usesExternalChromeLogin(this, providerObj) ? "signed-out" : "loading",
       });
       if (usesExternalChromeLogin(this, providerObj)) {
+        await this.externalChromeLogin?.deleteProfile?.(
+          providerObj.id,
+          providerObj.getActiveProfileId?.() || "default",
+        );
         await contents.loadURL(IDLE_BROWSER_URL);
       } else {
         await contents.loadURL(providerObj.homeUrl);

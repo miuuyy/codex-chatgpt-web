@@ -3019,3 +3019,164 @@ test("BrowserHost.switchProvider nạp IDLE_BROWSER_URL cho WebContentsView rỗ
   await BrowserHost.prototype.switchProvider.call(fakeHost, "chatgpt");
   assert.deepEqual(loadedUrls, [IDLE_BROWSER_URL]);
 });
+
+test("ExternalChromeLoginService giữ cố định profileDir theo provider/profile, dọn stale lock và chỉ xóa khi deleteProfile", async () => {
+  const { ExternalChromeLoginService } = require("../electron/browser/external-chrome-login-service.cjs");
+  const { EventEmitter } = require("node:events");
+  const nodePath = require("node:path");
+  const nodeOs = require("node:os");
+  const profilesRoot = fs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), "ext-chrome-profiles-"));
+  const spawnedDirs = [];
+
+  class FakeChild extends EventEmitter {
+    constructor() {
+      super();
+      this.exitCode = null;
+      this.signalCode = null;
+    }
+    kill() {
+      this.exitCode = 0;
+      this.emit("exit", 0, null);
+      return true;
+    }
+  }
+
+  try {
+    const service = new ExternalChromeLoginService({
+      profilesRoot,
+      resolveChromePath: () => "/fake/Google Chrome",
+      spawnFn: (_exe, args) => {
+        const dirArg = args.find((a) => a.startsWith("--user-data-dir="));
+        spawnedDirs.push(dirArg.slice("--user-data-dir=".length));
+        return new FakeChild();
+      },
+      runExtractor: async () => ({
+        origin: "https://aistudio.google.com",
+        cookies: [
+          {
+            name: "SID",
+            value: "sid-persistent",
+            domain: ".google.com",
+            path: "/",
+            expires: -1,
+            httpOnly: true,
+            secure: true,
+            sameSite: "None",
+          },
+        ],
+        localStorage: [],
+      }),
+    });
+
+    assert.throws(
+      () => service.resolvePersistentProfileDir("../escape", "default"),
+      /Invalid Chrome login providerId/,
+    );
+
+    const expectedDir = nodePath.join(profilesRoot, "ai-studio", "p2");
+    fs.mkdirSync(nodePath.join(expectedDir, "Default", "Sessions"), { recursive: true });
+    fs.writeFileSync(nodePath.join(expectedDir, "SingletonLock"), "stale-lock");
+    fs.writeFileSync(nodePath.join(expectedDir, "Default", "Current Tabs"), "old-tabs");
+    fs.writeFileSync(nodePath.join(expectedDir, "Default", "Cookies"), "saved-cookies");
+
+    service.start({
+      providerId: "ai-studio",
+      profileId: "p2",
+      profileName: "Account 2",
+      targetUrl: "https://aistudio.google.com/prompts/new_chat",
+    });
+
+    assert.equal(spawnedDirs[0], expectedDir);
+    assert.equal(fs.existsSync(nodePath.join(expectedDir, "SingletonLock")), false);
+    assert.equal(fs.existsSync(nodePath.join(expectedDir, "Default", "Current Tabs")), false);
+    assert.equal(fs.existsSync(nodePath.join(expectedDir, "Default", "Sessions")), false);
+    assert.equal(fs.existsSync(nodePath.join(expectedDir, "Default", "Cookies")), true);
+
+    await service.complete();
+    assert.equal(fs.existsSync(expectedDir), true);
+    assert.equal(fs.existsSync(nodePath.join(expectedDir, "Default", "Cookies")), true);
+
+    service.start({
+      providerId: "ai-studio",
+      profileId: "p2",
+      profileName: "Account 2",
+      targetUrl: "https://aistudio.google.com/prompts/new_chat",
+    });
+    assert.equal(spawnedDirs[1], expectedDir);
+
+    await service.cancel();
+    assert.equal(fs.existsSync(expectedDir), true);
+
+    await service.deleteProfile("ai-studio", "p2");
+    assert.equal(fs.existsSync(expectedDir), false);
+  } finally {
+    fs.rmSync(profilesRoot, { recursive: true, force: true });
+  }
+});
+
+test("BrowserHost.deleteProviderProfile và logout xóa Chrome login profile cho external Chrome provider", async () => {
+  const { AiStudioBrowserProvider } = require("../electron/browser/providers/ai-studio/ai-studio-browser-provider.cjs");
+  const { IDLE_BROWSER_URL } = require("../electron/browser/browser-host.cjs");
+  const provider = new AiStudioBrowserProvider();
+  provider.configureProfiles({
+    activeProfileId: "p2",
+    profiles: [
+      { id: "default", name: "Default", authenticated: false },
+      { id: "p2", name: "Account 2", authenticated: true },
+    ],
+  });
+
+  const deletedProfiles = [];
+  const loadedUrls = [];
+  const fakeHost = {
+    provider: "ai-studio",
+    providerRegistry: {
+      has: (id) => id === "ai-studio",
+      get: (id) => (id === "ai-studio" ? provider : null),
+      list: () => [provider],
+      listIds: () => ["ai-studio"],
+    },
+    turnTabs: new Map(),
+    activeTraceId: null,
+    manualOperation: null,
+    loginOperation: null,
+    authView: null,
+    authenticatedByProvider: { "ai-studio": true },
+    view: {
+      webContents: {
+        isDestroyed: () => false,
+        getURL: () => loadedUrls.at(-1) || "https://aistudio.google.com/prompts/new_chat",
+        loadURL: async (url) => { loadedUrls.push(url); },
+        session: { clearStorageData: async () => {} },
+      },
+    },
+    externalChromeLogin: {
+      getState: () => null,
+      deleteProfile: async (providerId, profileId) => {
+        deletedProfiles.push([providerId, profileId]);
+        return true;
+      },
+    },
+    _assertProfileMutationAllowed: BrowserHost.prototype._assertProfileMutationAllowed,
+    _persistProviderProfiles() {},
+    switchProviderProfile: async (_providerId, profileId) => {
+      provider.setActiveProfile(profileId);
+    },
+    removeTurnTab() {},
+    withManualOperation: async (_name, fn) => await fn(),
+    setState() {},
+    activateHomeSurface() {},
+    show() {},
+    writeDescriptor() {},
+    publishState() {},
+    snapshot: () => ({ provider: "ai-studio", authenticated: false }),
+    logger: { info() {} },
+  };
+
+  await BrowserHost.prototype.logout.call(fakeHost);
+  assert.deepEqual(deletedProfiles, [["ai-studio", "p2"]]);
+  assert.equal(loadedUrls.at(-1), IDLE_BROWSER_URL);
+
+  await BrowserHost.prototype.deleteProviderProfile.call(fakeHost, "ai-studio", "p2");
+  assert.deepEqual(deletedProfiles, [["ai-studio", "p2"], ["ai-studio", "p2"]]);
+});

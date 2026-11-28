@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   filterExtractedStorageState,
   isAllowedChromeSessionHost,
+  removeStaleChromeLockfiles,
   removeTemporaryChromeTabSessions,
   resolveChromeCookieRootDomains,
 } from "../src/chrome-session-extractor";
@@ -90,6 +91,27 @@ describe("chrome-session-extractor", () => {
       expect(existsSync(join(def, "Sessions"))).toBe(false);
       expect(existsSync(join(def, "Current Session"))).toBe(false);
       expect(existsSync(join(def, "Last Tabs"))).toBe(false);
+      expect(existsSync(join(def, "Cookies"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("xóa stale Singleton lockfiles mà vẫn giữ nguyên dữ liệu profile", () => {
+    const dir = mkdtempSync(join(tmpdir(), "chrome-extractor-locks-"));
+    try {
+      const def = join(dir, "Default");
+      mkdirSync(def, { recursive: true });
+      writeFileSync(join(dir, "SingletonLock"), "12345");
+      writeFileSync(join(dir, "SingletonSocket"), "sock");
+      writeFileSync(join(dir, "SingletonCookie"), "cookie");
+      writeFileSync(join(def, "Cookies"), "keep-me");
+
+      removeStaleChromeLockfiles(dir);
+
+      expect(existsSync(join(dir, "SingletonLock"))).toBe(false);
+      expect(existsSync(join(dir, "SingletonSocket"))).toBe(false);
+      expect(existsSync(join(dir, "SingletonCookie"))).toBe(false);
       expect(existsSync(join(def, "Cookies"))).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });

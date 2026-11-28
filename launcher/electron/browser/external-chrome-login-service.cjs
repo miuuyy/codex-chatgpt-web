@@ -6,6 +6,18 @@ const os = require("node:os");
 const path = require("node:path");
 
 const CHROME_STOP_TIMEOUT_MS = 5_000;
+const SAFE_PROFILE_SEGMENT_REGEX = /^[a-z0-9][a-z0-9-]{0,31}$/;
+const CHROMIUM_SINGLETON_FILES = [
+  "SingletonLock",
+  "SingletonSocket",
+  "SingletonCookie",
+];
+const CHROME_SESSION_ARTIFACT_FILES = [
+  "Current Session",
+  "Current Tabs",
+  "Last Session",
+  "Last Tabs",
+];
 const GOOGLE_AUTH_COOKIE_NAMES = new Set([
   "SID",
   "HSID",
@@ -142,12 +154,34 @@ async function stopLoginProcess(child) {
   await forced;
 }
 
+function normalizeProfileSegment(value, label) {
+  const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (!normalized || !SAFE_PROFILE_SEGMENT_REGEX.test(normalized)) {
+    throw new Error(`Invalid Chrome login ${label}: ${value}`);
+  }
+  return normalized;
+}
+
+function cleanupStaleChromeState(profileDir) {
+  if (!profileDir) return;
+  for (const lockName of CHROMIUM_SINGLETON_FILES) {
+    try { fs.rmSync(path.join(profileDir, lockName), { force: true }); } catch {}
+  }
+  const defaultProfile = path.join(profileDir, "Default");
+  try { fs.rmSync(path.join(defaultProfile, "Sessions"), { recursive: true, force: true }); } catch {}
+  for (const artifact of CHROME_SESSION_ARTIFACT_FILES) {
+    try { fs.rmSync(path.join(defaultProfile, artifact), { force: true }); } catch {}
+  }
+}
+
 /**
- * Điều phối đăng nhập qua trình duyệt Google Chrome thật với profile tạm riêng biệt,
+ * Điều phối đăng nhập qua trình duyệt Google Chrome thật với profile riêng biệt
+ * (lưu cố định theo provider/profile khi có `profilesRoot` hoặc tạm thời theo `tempRoot`),
  * sau đó đọc session offline và chuyển đổi cookie sang Electron partition.
  */
 class ExternalChromeLoginService {
   constructor({
+    profilesRoot = null,
     tempRoot = path.join(os.tmpdir(), "codex-web-gpt-chrome-login"),
     runExtractor,
     spawnFn = spawn,
@@ -160,6 +194,9 @@ class ExternalChromeLoginService {
     if (typeof runExtractor !== "function") {
       throw new Error("ExternalChromeLoginService requires a runExtractor callback");
     }
+    this.profilesRoot = typeof profilesRoot === "string" && profilesRoot.trim()
+      ? profilesRoot.trim()
+      : null;
     this.tempRoot = tempRoot;
     this.runExtractor = runExtractor;
     this.spawnFn = spawnFn;
@@ -187,6 +224,31 @@ class ExternalChromeLoginService {
     this.onStateChanged?.(this.getState());
   }
 
+  resolvePersistentProfileDir(providerId, profileId = "default") {
+    if (!this.profilesRoot) return null;
+    const safeProvider = normalizeProfileSegment(providerId, "providerId");
+    const safeProfile = normalizeProfileSegment(profileId || "default", "profileId");
+    return path.join(this.profilesRoot, safeProvider, safeProfile);
+  }
+
+  _prepareProfileDir(providerId, profileId) {
+    if (this.profilesRoot) {
+      const profileDir = this.resolvePersistentProfileDir(providerId, profileId);
+      fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+      try {
+        if (process.platform !== "win32") fs.chmodSync(profileDir, 0o700);
+      } catch {}
+      cleanupStaleChromeState(profileDir);
+      return { profileDir, persistent: true };
+    }
+    fs.mkdirSync(this.tempRoot, { recursive: true, mode: 0o700 });
+    const profileDir = fs.mkdtempSync(path.join(this.tempRoot, "profile-"));
+    try {
+      if (process.platform !== "win32") fs.chmodSync(profileDir, 0o700);
+    } catch {}
+    return { profileDir, persistent: false };
+  }
+
   _cleanupProfileDir(profileDir) {
     if (!profileDir) return;
     try {
@@ -196,6 +258,11 @@ class ExternalChromeLoginService {
         message: error instanceof Error ? error.message : String(error),
       });
     }
+  }
+
+  _cleanupSessionProfile(sessionRecord) {
+    if (!sessionRecord || sessionRecord.persistent) return;
+    this._cleanupProfileDir(sessionRecord.profileDir);
   }
 
   start({
@@ -214,11 +281,7 @@ class ExternalChromeLoginService {
       throw new Error("Google Chrome was not found on this machine. Install Google Chrome to sign in externally.");
     }
 
-    fs.mkdirSync(this.tempRoot, { recursive: true, mode: 0o700 });
-    const profileDir = fs.mkdtempSync(path.join(this.tempRoot, "profile-"));
-    try {
-      if (process.platform !== "win32") fs.chmodSync(profileDir, 0o700);
-    } catch {}
+    const { profileDir, persistent } = this._prepareProfileDir(providerId, profileId);
 
     const child = this.spawnFn(chromeExecutablePath, [
       `--user-data-dir=${profileDir}`,
@@ -241,6 +304,7 @@ class ExternalChromeLoginService {
       validateCookies: typeof validateCookies === "function" ? validateCookies : hasGoogleAuthSessionCookies,
       chromeExecutablePath,
       profileDir,
+      persistent,
       child,
       status: "waiting",
       cancelled: false,
@@ -252,7 +316,7 @@ class ExternalChromeLoginService {
     child.once("error", (error) => {
       if (this.activeSession !== sessionRecord || sessionRecord.cancelled || sessionRecord.completing) return;
       this.activeSession = null;
-      this._cleanupProfileDir(profileDir);
+      this._cleanupSessionProfile(sessionRecord);
       this._emitState();
       this.onUnexpectedExit?.(error instanceof Error ? error.message : String(error));
     });
@@ -269,7 +333,7 @@ class ExternalChromeLoginService {
         return;
       }
       this.activeSession = null;
-      this._cleanupProfileDir(profileDir);
+      this._cleanupSessionProfile(sessionRecord);
       this._emitState();
       this.onUnexpectedExit?.(
         signal
@@ -278,7 +342,7 @@ class ExternalChromeLoginService {
       );
     });
 
-    this.logger?.info?.("browser.external_login_started", { providerId, profileId });
+    this.logger?.info?.("browser.external_login_started", { providerId, profileId, persistent });
     this._emitState();
     return this.getState();
   }
@@ -300,6 +364,9 @@ class ExternalChromeLoginService {
       await stopLoginProcess(sessionRecord.child);
       if (sessionRecord.cancelled) {
         throw new Error("Chrome sign-in was cancelled.");
+      }
+      if (sessionRecord.persistent) {
+        cleanupStaleChromeState(sessionRecord.profileDir);
       }
       const extracted = await this.runExtractor({
         providerId: sessionRecord.providerId,
@@ -336,7 +403,7 @@ class ExternalChromeLoginService {
       if (this.activeSession === sessionRecord) {
         this.activeSession = null;
       }
-      this._cleanupProfileDir(sessionRecord.profileDir);
+      this._cleanupSessionProfile(sessionRecord);
       this._emitState();
     }
   }
@@ -347,11 +414,25 @@ class ExternalChromeLoginService {
     sessionRecord.cancelled = true;
     this.activeSession = null;
     await stopLoginProcess(sessionRecord.child);
-    this._cleanupProfileDir(sessionRecord.profileDir);
+    this._cleanupSessionProfile(sessionRecord);
     this._emitState();
     this.logger?.info?.("browser.external_login_cancelled", {
       providerId: sessionRecord.providerId,
       profileId: sessionRecord.profileId,
+    });
+    return true;
+  }
+
+  async deleteProfile(providerId, profileId = "default") {
+    if (!this.profilesRoot) return false;
+    const profileDir = this.resolvePersistentProfileDir(providerId, profileId);
+    if (this.activeSession && this.activeSession.profileDir === profileDir) {
+      await this.cancel();
+    }
+    this._cleanupProfileDir(profileDir);
+    this.logger?.info?.("browser.external_login_profile_deleted", {
+      providerId: normalizeProfileSegment(providerId, "providerId"),
+      profileId: normalizeProfileSegment(profileId || "default", "profileId"),
     });
     return true;
   }
@@ -364,13 +445,14 @@ class ExternalChromeLoginService {
     try {
       if (!processExited(sessionRecord.child)) sessionRecord.child.kill();
     } catch {}
-    this._cleanupProfileDir(sessionRecord.profileDir);
+    this._cleanupSessionProfile(sessionRecord);
   }
 }
 
 module.exports = {
   ExternalChromeLoginService,
   GOOGLE_AUTH_COOKIE_NAMES,
+  cleanupStaleChromeState,
   hasGoogleAuthSessionCookies,
   resolveChromeExecutablePath,
   toElectronCookieDetails,
