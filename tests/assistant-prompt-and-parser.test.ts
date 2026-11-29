@@ -163,8 +163,32 @@ describe("AssistantPromptCompiler & AssistantToolCatalogRenderer", () => {
     expect(prompt).toContain("Automations");
     expect(prompt).toContain("Plugin_Management");
     expect(prompt).toContain('"query":"assistant_telegram"');
+    expect(prompt).toContain("ứng dụng trên máy mình sẽ chạy hộ");
     expect(prompt).toContain("gemini-image");
     expect(prompt.length).toBeLessThan(3500);
+  });
+
+  test("ASSISTANT_TOOL_RESULT_HEADER dùng giọng người dùng và nhắc không giới hạn số bước tool", () => {
+    const compiler = new AssistantPromptCompiler();
+    const base = createSampleNormalizedRequest();
+    const compiled = compiler.compile({
+      normalized: {
+        ...base,
+        trailingToolResults: [
+          {
+            callId: "call_demo_1",
+            toolName: "desktop_screenshot",
+            output: '{"ok":true}',
+          },
+        ],
+      },
+      assistantName: "Gemini",
+      isNewConversation: false,
+    });
+
+    expect(compiled.scenario).toBe("TOOL_RESULT_CONTINUATION");
+    expect(compiled.finalPrompt).toContain("không giới hạn số bước");
+    expect(compiled.finalPrompt).toContain("telegram_send_photo");
   });
 
   test("theo dõi deferredNamespaces delta ở Turn 2+ khi nạp thêm hoặc gỡ MCP mới", () => {

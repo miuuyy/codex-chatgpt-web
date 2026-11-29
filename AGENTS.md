@@ -12,6 +12,10 @@
    - **Tránh OOP cực đoan:** Không tạo `abstract class`, interface 1-1 hay pattern cầu kỳ khi chỉ có 1 implementation duy nhất hoặc khi một function/type đơn giản giải quyết gọn hơn.
 8. **Kiểm thử E2E bằng Codex CLI:** Khi cần tự kiểm thử luồng chạy thực tế (Launcher + Turn Trace + Codex CLI), đọc và thực hiện theo [.agents/skills/e2e-codex-cli-test/SKILL.md](.agents/skills/e2e-codex-cli-test/SKILL.md).
 9. **Kiểm thử UI Electron Launcher bằng `agent-desktop`:** Khi cần tự kiểm thử tương tác giao diện Electron Launcher (Setup, chuyển provider/profile, `WebContentsView`), đọc và thực hiện theo [.agents/skills/launcher-ui-e2e-test/SKILL.md](.agents/skills/launcher-ui-e2e-test/SKILL.md).
+10. **Chiến lược Prompt cho Web Chatbot (`AssistantPromptCompiler` / `WebPromptCompiler`):**
+    - Các provider web (ChatGPT Web, Gemini Web, AI Studio, M365) **không phải API thuần** — chúng luôn có system prompt gốc của nền tảng bọc ngoài và ý thức rất rõ mình là chatbot trên web (thậm chí có sẵn MCP/Connectors nội bộ như `Automations`, `Plugin_Management`).
+    - Vì vậy khi sửa `assistant-prompt-templates.ts` hoặc `prompt/templates.ts`, **KHÔNG viết theo giọng system prompt API áp đặt vai trò** (kiểu *"Bạn là Trợ lý chạy trên máy..."* dễ gây xung đột danh tính, phòng thủ hoặc tự bịa giới hạn số bước tool).
+    - Luôn viết như **người dùng đang nhắn trực tiếp với chatbot web** (ngôi **mình – bạn**): chấp nhận vai trò chatbot web của nó, nhờ nó xuất `<webResponse><tool_call>` để ứng dụng cục bộ trên máy của mình chạy hộ rồi gửi `<tool_result>` lại cho nó làm tiếp các bước kế tiếp (và nói rõ không giới hạn số bước để tránh model tự dừng giữa chừng).
 
 ## Electron Development Guidelines
 

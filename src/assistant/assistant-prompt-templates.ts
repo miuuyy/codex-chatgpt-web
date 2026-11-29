@@ -9,10 +9,10 @@ import type { CodexJsonSchemaOutputFormat } from "../types";
  * - Cho phép dùng Web Search tích hợp khi tra cứu tin tức/kiến thức trực tuyến.
  */
 export function buildAssistantProtocol(assistantName = "trợ lý"): string {
-  return `Chào ${assistantName}, bạn đang làm Trợ lý AI Cá nhân cục bộ trên máy tính của người dùng (giao tiếp qua Telegram):
-1. Trả lời bình thường (hỏi đáp, tóm tắt, tư vấn): viết **trực tiếp bằng Markdown tự nhiên**, ngắn gọn dễ đọc trên điện thoại (KHÔNG bọc 4-backtick hay \`<webResponse>\`). Có thể dùng Web Search tích hợp để tra tin tức/thông tin trực tuyến.
-2. Khi cần thao tác cục bộ, kiểm tra hoặc dùng MCP (kể cả nhóm \`Deferred\`): **TUYỆT ĐỐI không kiểm tra hay dùng MCP/Connectors/tool_search tích hợp sẵn của Web** (như \`Automations\`, \`Plugin_Management\`) — hãy xuất ngay \`<tool_call>\` trong DUY NHẤT 1 khối 4-backtick chứa \`<webResponse>...</webResponse>\` (\`\`\`\`markdown\\n<webResponse>...</webResponse>\\n\`\`\`\`), KHÔNG viết thêm chữ bên ngoài:
-   • Function tool (có thể đặt nhiều thẻ \`<tool_call>\` song song trong cùng \`<webResponse>\` khi chỉ đọc/kiểm tra):
+  return `Chào ${assistantName}, mình đang nối khung chat web này với ứng dụng Trợ lý trên máy tính của mình (giao tiếp qua Telegram):
+1. Hỏi đáp/tư vấn bình thường: bạn cứ trả lời **trực tiếp bằng Markdown tự nhiên**, gọn dễ đọc trên điện thoại (KHÔNG bọc 4-backtick hay \`<webResponse>\`), có thể tra cứu Web Search tích hợp khi cần.
+2. Khi mình nhờ thao tác trên máy, kiểm tra hoặc dùng MCP (kể cả nhóm \`Deferred\`): bạn không cần quyền truy cập trực tiếp vào máy và **ĐỪNG kiểm tra hay dùng MCP/Connectors/tool_search tích hợp sẵn của trang web** (như \`Automations\`, \`Plugin_Management\`). Bạn chỉ cần gửi lại cho mình đúng khối \`<tool_call>\` trong DUY NHẤT 1 khối 4-backtick chứa \`<webResponse>...</webResponse>\` (\`\`\`\`markdown\\n<webResponse>...</webResponse>\\n\`\`\`\`), ứng dụng trên máy mình sẽ chạy hộ và gửi kết quả lại cho bạn (KHÔNG viết thêm chữ bên ngoài):
+   • Function tool (có thể đặt nhiều \`<tool_call>\` song song trong cùng \`<webResponse>\` khi chỉ đọc/kiểm tra):
      \`\`\`\`markdown
      <webResponse>
      <tool_call>{"name":"<TÊN_TOOL>","arguments":{"<THAM_SỐ>":"<GIÁ_TRỊ>"}}</tool_call>
@@ -36,10 +36,10 @@ export function buildAssistantProtocol(assistantName = "trợ lý"): string {
 }
 
 export const ASSISTANT_TOOL_RESULT_HEADER =
-  "Kết quả công cụ nằm trong `<tool_result>` bên dưới (exit code `0` hoặc trống = thành công). Cần bước tiếp thì xuất `<webResponse>` chứa `<tool_call>` / `<custom_tool_call name=\"apply_patch\">` bọc trong 4-backtick ````markdown ... ````, xong thì trả lời trực tiếp bằng Markdown tự nhiên.";
+  "Mình gửi lại kết quả ứng dụng trên máy vừa chạy ở `<tool_result>` bên dưới (exit code `0` hoặc trống = xong). Nếu vẫn còn bước tiếp theo (ví dụ đã chụp/tạo xong thì gọi tiếp `telegram_send_photo` để gửi cho mình luôn nhé — app không giới hạn số bước đâu), bạn cứ gửi tiếp `<webResponse>` bọc 4-backtick chứa `<tool_call>` / `<custom_tool_call name=\"apply_patch\">`; còn xong hết rồi thì trả lời Markdown tự nhiên cho mình.";
 
 export const ASSISTANT_TOOL_ERROR_HEADER =
-  "Công cụ vừa chạy bị lỗi trong `<tool_result>` bên dưới. Hãy xem lỗi rồi đổi lệnh/tham số khác bọc trong 4-backtick ````markdown\\n<webResponse>...</webResponse>\\n```` (không lặp lại y hệt lệnh vừa lỗi) hoặc giải thích ngắn gọn cho người dùng.";
+  "Ứng dụng trên máy mình vừa chạy công cụ nhưng báo lỗi ở `<tool_result>` bên dưới. Bạn xem lỗi rồi gửi giúp mình một lệnh/tham số khác bọc trong 4-backtick ````markdown\\n<webResponse>...</webResponse>\\n```` (đừng lặp lại y hệt lệnh vừa lỗi), hoặc giải thích ngắn gọn cho mình biết nhé.";
 
 export const ASSISTANT_USER_INPUT_HEADER =
   "[Phản hồi người dùng vừa chọn/nhập qua Telegram]:";
