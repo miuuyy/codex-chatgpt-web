@@ -298,7 +298,8 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
       );
     }
 
-    await composerLocator.click({ timeout: 3_000 });
+    // Không click chuột vào composer vì BelowComposer có thể chặn pointer events.
+    // Locator.focus() không cần hit-test tọa độ và đủ để chuyển focus sang ProseMirror.
     await composerLocator.focus({ timeout: 2_000 }).catch(() => {});
 
     // Xóa nội dung cũ trong ProseMirror nội bộ trang thay vì bringToFront + Meta+a/Backspace

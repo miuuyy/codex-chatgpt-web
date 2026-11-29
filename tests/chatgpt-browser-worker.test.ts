@@ -866,4 +866,48 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
     ).rejects.toThrow(/Upload failed/);
     expect(composerLookupCalled).toBe(false);
   });
+
+  test("ChatGptBrowserWorker.insertPrompt focus composer mà không click chuột bị BelowComposer chặn", async () => {
+    const worker = new ChatGptBrowserWorker();
+    const helper = worker as unknown as {
+      insertPrompt: (
+        page: Page,
+        promptText: string,
+        options: Record<string, unknown>,
+      ) => Promise<void>;
+      waitForVisibleComposer: (page: Page, timeoutMs: number) => Promise<void>;
+      findVisibleLocator: (page: Page, selector: string) => Promise<unknown>;
+    };
+    let focusCount = 0;
+    let clickCount = 0;
+    let evaluateCount = 0;
+    const composer = {
+      async focus() {
+        focusCount += 1;
+      },
+      async click() {
+        clickCount += 1;
+        throw new Error("BelowComposer intercepts pointer events");
+      },
+    };
+    helper.waitForVisibleComposer = async () => {};
+    helper.findVisibleLocator = async (_page, selector) =>
+      selector.includes("ProseMirror") ? composer : undefined;
+
+    const fakePage = {
+      async evaluate() {
+        evaluateCount += 1;
+      },
+      async waitForTimeout() {},
+      keyboard: {
+        async press() {},
+      },
+    } as unknown as Page;
+
+    await helper.insertPrompt(fakePage, "x".repeat(1_501), {});
+
+    expect(clickCount).toBe(0);
+    expect(focusCount).toBeGreaterThan(0);
+    expect(evaluateCount).toBe(2);
+  });
 });
