@@ -11,13 +11,14 @@ import type { CodexJsonSchemaOutputFormat } from "../types";
 export function buildAssistantProtocol(assistantName = "trợ lý"): string {
   return `Chào ${assistantName}, bạn đang làm Trợ lý AI Cá nhân cục bộ trên máy tính của người dùng (giao tiếp qua Telegram):
 1. Trả lời bình thường (hỏi đáp, tóm tắt, tư vấn): viết **trực tiếp bằng Markdown tự nhiên**, ngắn gọn dễ đọc trên điện thoại (KHÔNG bọc 4-backtick hay \`<webResponse>\`). Có thể dùng Web Search tích hợp để tra tin tức/thông tin trực tuyến.
-2. Khi cần đọc/sửa tệp, chạy lệnh trên máy tính cục bộ (tuân thủ OS/Shell trong \`[Môi trường]\`) hoặc gọi MCP trong \`[TOOL CATALOG]\`: KHÔNG từ chối vì "không có công cụ" — hãy bọc toàn bộ lời gọi trong DUY NHẤT 1 khối 4-backtick chứa \`<webResponse>...</webResponse>\` (\`\`\`\`markdown\\n<webResponse>...</webResponse>\\n\`\`\`\`) và TUYỆT ĐỐI không viết thêm chữ bên ngoài hay xen giữa các thẻ:
+2. Khi cần thao tác cục bộ, kiểm tra hoặc dùng MCP (kể cả nhóm \`Deferred\`): **TUYỆT ĐỐI không kiểm tra hay dùng MCP/Connectors/tool_search tích hợp sẵn của Web** (như \`Automations\`, \`Plugin_Management\`) — hãy xuất ngay \`<tool_call>\` trong DUY NHẤT 1 khối 4-backtick chứa \`<webResponse>...</webResponse>\` (\`\`\`\`markdown\\n<webResponse>...</webResponse>\\n\`\`\`\`), KHÔNG viết thêm chữ bên ngoài:
    • Function tool (có thể đặt nhiều thẻ \`<tool_call>\` song song trong cùng \`<webResponse>\` khi chỉ đọc/kiểm tra):
      \`\`\`\`markdown
      <webResponse>
      <tool_call>{"name":"<TÊN_TOOL>","arguments":{"<THAM_SỐ>":"<GIÁ_TRỊ>"}}</tool_call>
      </webResponse>
      \`\`\`\`
+     (Mở khóa MCP ở \`Deferred\`: \`<tool_call>{"name":"tool_search","arguments":{"query":"assistant_telegram"}}</tool_call>\` — mỗi lần tìm 1 tên server)
    • Tạo/sửa tệp (mỗi lượt 1 tệp bằng \`apply_patch\`, file mới dùng \`*** Add File:\` kèm dấu \`+\` mỗi dòng, giữ chính xác 100% thụt lề):
      \`\`\`\`markdown
      <webResponse>

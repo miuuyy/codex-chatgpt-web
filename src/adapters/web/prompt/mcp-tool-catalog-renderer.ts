@@ -15,6 +15,8 @@ export interface McpToolDeltaOptions {
   currentTools: NormalizedTool[];
   addedTools?: NormalizedTool[];
   removedToolNames?: string[];
+  addedDeferredNamespaces?: string[];
+  removedDeferredNamespaces?: string[];
   failedToolName?: string;
   failedErrorCode?: string;
   failedErrorMessage?: string;
@@ -169,6 +171,8 @@ export class McpToolCatalogRenderer {
       currentTools,
       addedTools = [],
       removedToolNames = [],
+      addedDeferredNamespaces = [],
+      removedDeferredNamespaces = [],
       failedToolName,
       failedErrorCode,
       failedErrorMessage,
@@ -187,6 +191,8 @@ export class McpToolCatalogRenderer {
     if (
       addedTools.length === 0 &&
       removedToolNames.length === 0 &&
+      addedDeferredNamespaces.length === 0 &&
+      removedDeferredNamespaces.length === 0 &&
       correctionSpecs.length === 0 &&
       !failedErrorMessage
     ) {
@@ -204,6 +210,12 @@ export class McpToolCatalogRenderer {
     }
     if (removedToolNames.length > 0) {
       deltaPayload.removed = removedToolNames;
+    }
+    if (addedDeferredNamespaces.length > 0) {
+      deltaPayload.added_deferred_namespaces = addedDeferredNamespaces;
+    }
+    if (removedDeferredNamespaces.length > 0) {
+      deltaPayload.removed_deferred_namespaces = removedDeferredNamespaces;
     }
     if (correctionSpecs.length > 0) {
       deltaPayload.schema_fix = correctionSpecs;

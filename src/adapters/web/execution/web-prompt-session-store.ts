@@ -20,6 +20,7 @@ export interface TaskUsageAccumulator {
 
 export interface WebPromptSessionSnapshot {
   announcedToolDigests: Map<string, string>;
+  announcedDeferredNamespaces?: Set<string>;
   describedTools: Set<string>;
   lastUserInstructionDigest?: string;
   lastEnvironmentDigest?: string;
@@ -44,6 +45,19 @@ export interface PromptTurnDirectives {
 
 function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex").slice(0, 16);
+}
+
+function normalizeDeferredNamespaces(list?: readonly string[]): string[] {
+  if (!Array.isArray(list) || list.length === 0) return [];
+  const dedup: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of list) {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    dedup.push(trimmed);
+  }
+  return dedup;
 }
 
 function computeToolDigest(tool: NormalizedTool): string {
@@ -188,10 +202,23 @@ export class WebPromptSessionStore {
       }
     }
 
+    const currentDeferred = normalizeDeferredNamespaces(normalized.deferredNamespaces);
+    const currentDeferredSet = new Set(currentDeferred);
+    const prevDeferredSet = snapshot.announcedDeferredNamespaces ?? new Set<string>();
+    const addedDeferredNamespaces = currentDeferred.filter((ns) => !prevDeferredSet.has(ns));
+    const removedDeferredNamespaces: string[] = [];
+    for (const prevNs of prevDeferredSet) {
+      if (!currentDeferredSet.has(prevNs)) {
+        removedDeferredNamespaces.push(prevNs);
+      }
+    }
+
     const pendingErr = snapshot.pendingSchemaError;
     const hasDelta =
       addedTools.length > 0 ||
       removedToolNames.length > 0 ||
+      addedDeferredNamespaces.length > 0 ||
+      removedDeferredNamespaces.length > 0 ||
       pendingErr !== undefined;
 
     return {
@@ -205,6 +232,8 @@ export class WebPromptSessionStore {
             currentTools: normalized.activeCodingTools,
             addedTools,
             removedToolNames,
+            ...(addedDeferredNamespaces.length > 0 ? { addedDeferredNamespaces } : {}),
+            ...(removedDeferredNamespaces.length > 0 ? { removedDeferredNamespaces } : {}),
             ...(pendingErr
               ? {
                   failedToolName: pendingErr.toolName,
@@ -248,6 +277,9 @@ export class WebPromptSessionStore {
 
     this.sessions.set(sessionKey, {
       announcedToolDigests,
+      announcedDeferredNamespaces: new Set(
+        normalizeDeferredNamespaces(normalized.deferredNamespaces),
+      ),
       describedTools,
       lastUserInstructionDigest: normalized.latestUserInstruction
         ? sha256(normalized.latestUserInstruction)

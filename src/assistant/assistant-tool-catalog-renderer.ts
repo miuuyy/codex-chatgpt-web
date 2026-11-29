@@ -107,6 +107,18 @@ function compactShortDescription(tool: NormalizedTool): string {
   return base.length > 110 ? `${base.slice(0, 109).trimEnd()}…` : base;
 }
 
+function formatDeferredNamespaceEntry(entry: string): string {
+  const trimmed = entry.trim();
+  if (trimmed === "mcp__assistant_telegram") {
+    return "mcp__assistant_telegram (gửi file/ảnh & đề xuất thêm MCP trên Telegram: telegram_send_file, telegram_send_photo, telegram_propose_mcp_server)";
+  }
+  return trimmed;
+}
+
+function isHiddenDeferredNamespace(entry: string): boolean {
+  return /^multi_agent_v1\b/i.test(entry.trim());
+}
+
 /**
  * Trình render danh mục công cụ tối giản dành riêng cho Trợ lý cá nhân (`src/assistant/`):
  * - Cắt bỏ schema dài dòng của `exec_command` / `write_stdin` (~65–70% nhẹ hơn `McpToolCatalogRenderer`).
@@ -159,10 +171,11 @@ export class AssistantToolCatalogRenderer {
 
     const cleanDeferred = deferredNamespaces
       .map((entry) => entry.trim())
-      .filter((entry) => entry && !/^multi_agent_v1\b/i.test(entry));
+      .filter((entry) => entry && !isHiddenDeferredNamespace(entry))
+      .map(formatDeferredNamespaceEntry);
     if (cleanDeferred.length > 0) {
       lines.push(
-        `- Deferred (gọi tool_search trước khi dùng): ${cleanDeferred.join("; ")}`,
+        `- Deferred (gọi tool_search với 1 tên server mỗi lần để mở khóa, vd "assistant_telegram"): ${cleanDeferred.join("; ")}`,
       );
     }
 
@@ -174,6 +187,8 @@ export class AssistantToolCatalogRenderer {
       currentTools,
       addedTools = [],
       removedToolNames = [],
+      addedDeferredNamespaces = [],
+      removedDeferredNamespaces = [],
       failedToolName,
       failedErrorCode,
       failedErrorMessage,
@@ -194,9 +209,19 @@ export class AssistantToolCatalogRenderer {
         !HIDDEN_ASSISTANT_TOOLS.has(t.identity.name) &&
         !(t.identity.namespace && /^multi_agent_v1\b/i.test(t.identity.namespace)),
     );
+    const filteredAddedDeferred = addedDeferredNamespaces
+      .map((entry) => entry.trim())
+      .filter((entry) => entry && !isHiddenDeferredNamespace(entry))
+      .map(formatDeferredNamespaceEntry);
+    const filteredRemovedDeferred = removedDeferredNamespaces
+      .map((entry) => entry.trim())
+      .filter((entry) => entry && !isHiddenDeferredNamespace(entry));
+
     if (
       filteredAdded.length === 0 &&
       removedToolNames.length === 0 &&
+      filteredAddedDeferred.length === 0 &&
+      filteredRemovedDeferred.length === 0 &&
       correctionSpecs.length === 0 &&
       !failedErrorMessage
     ) {
@@ -219,6 +244,14 @@ export class AssistantToolCatalogRenderer {
     }
     if (removedToolNames.length > 0) {
       lines.push(`- Đã gỡ: ${removedToolNames.join(", ")}`);
+    }
+    if (filteredAddedDeferred.length > 0) {
+      lines.push(
+        `+ Deferred mới (gọi <tool_call>{"name":"tool_search","arguments":{"query":"<tên_server>"}}</tool_call> trong <webResponse> để mở khóa): ${filteredAddedDeferred.join("; ")}`,
+      );
+    }
+    if (filteredRemovedDeferred.length > 0) {
+      lines.push(`- Deferred đã gỡ: ${filteredRemovedDeferred.join("; ")}`);
     }
     if (correctionSpecs.length > 0) {
       lines.push("```json", JSON.stringify(correctionSpecs), "```");

@@ -5,6 +5,7 @@ import type {
 } from "../src/adapters/web/normalization/canonical-types";
 import { AssistantPromptCompiler } from "../src/assistant/assistant-prompt-compiler";
 import { AssistantResponseParser } from "../src/assistant/assistant-response-parser";
+import { WebPromptSessionStore } from "../src/adapters/web/execution/web-prompt-session-store";
 
 function createSampleNormalizedRequest(): NormalizedCodexRequest {
   const tools: NormalizedTool[] = [
@@ -158,8 +159,56 @@ describe("AssistantPromptCompiler & AssistantToolCatalogRenderer", () => {
     expect(prompt).toContain("justification?:string");
     expect(prompt).toContain("write_stdin");
     expect(prompt).toContain("mcp__assistant_telegram");
+    expect(prompt).toContain("telegram_send_photo");
+    expect(prompt).toContain("Automations");
+    expect(prompt).toContain("Plugin_Management");
+    expect(prompt).toContain('"query":"assistant_telegram"');
     expect(prompt).toContain("gemini-image");
     expect(prompt.length).toBeLessThan(3500);
+  });
+
+  test("theo dõi deferredNamespaces delta ở Turn 2+ khi nạp thêm hoặc gỡ MCP mới", () => {
+    const compiler = new AssistantPromptCompiler();
+    const sessionStore = new WebPromptSessionStore();
+    const sessionKey = "assistant-deferred-delta-test";
+    const turn1 = createSampleNormalizedRequest();
+
+    const dir1 = sessionStore.resolveTurnDirectives(sessionKey, {
+      isNewConversation: true,
+      normalized: turn1,
+    });
+    compiler.compile({
+      normalized: turn1,
+      assistantName: "ChatGPT",
+      isNewConversation: true,
+      toolDelta: dir1.toolDelta,
+    });
+    sessionStore.commitTurnPrompt(sessionKey, turn1);
+
+    const turn2: NormalizedCodexRequest = {
+      ...turn1,
+      latestUserInstruction: "Kiểm tra giúp mình mcp agent_desktop mới thêm",
+      deferredNamespaces: [
+        ...(turn1.deferredNamespaces ?? []),
+        "mcp__agent_desktop",
+      ],
+    };
+    const dir2 = sessionStore.resolveTurnDirectives(sessionKey, {
+      isNewConversation: false,
+      normalized: turn2,
+    });
+    expect(dir2.toolDelta?.addedDeferredNamespaces).toEqual(["mcp__agent_desktop"]);
+
+    const compiled2 = compiler.compile({
+      normalized: turn2,
+      assistantName: "ChatGPT",
+      isNewConversation: false,
+      toolDelta: dir2.toolDelta,
+    });
+    expect(compiled2.finalPrompt).toContain("[TOOL DELTA]");
+    expect(compiled2.finalPrompt).toContain("+ Deferred mới");
+    expect(compiled2.finalPrompt).toContain("mcp__agent_desktop");
+    expect(compiled2.finalPrompt).toContain('"name":"tool_search"');
   });
 
   test("nén priorHistory dài khi resume phiên cũ: ưu tiên lượt gần nhất và cắt ngắn tool output cũ", () => {
