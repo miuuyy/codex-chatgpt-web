@@ -214,6 +214,42 @@ test.skipIf(!process.env.CHATGPT_DOM_TEST_BROWSER)("November 23 three-family pic
   } finally { await browser.close(); }
 }, 60_000);
 
+test.skipIf(!process.env.CHATGPT_DOM_TEST_BROWSER)("the Japanese picker selects GPT-5.6 when a popover intercepts pointer input", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHATGPT_DOM_TEST_BROWSER, headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setContent(nov23Picker().replace(
+      "document.querySelector('#status').textContent=statusText;",
+      "document.querySelector('#status').textContent=statusText.replace(/, (\\d+) of (\\d+)\\./, '、$2件中$1番目。');",
+    ));
+    await page.evaluate(() => {
+      document.documentElement.lang = "ja-JP";
+      const row = document.querySelector<HTMLElement>("#advanced [role=menuitemradio]:last-child")!;
+      row.setAttribute("data-radix-collection-item", "");
+      row.tabIndex = -1;
+      row.addEventListener("keydown", event => {
+        if (event.key === "Enter") row.click();
+      });
+    });
+    await page.addStyleTag({ content: `
+      body:has(#advanced:not([inert]))::after {
+        content: "";
+        position: fixed;
+        inset: 0;
+        z-index: 100;
+      }
+    ` });
+    const worker = Object.create(ChatGptBrowserWorker.prototype) as any;
+    const caps = { localToolsEnabled: false, solAvailable: true, extraHighAvailable: true, proAvailable: true };
+    const mode = await worker.selectModelAndEffort(page, CHATGPT_WEB_MODEL_ID, "high", caps, undefined, false, "5.6");
+    expect(mode.selection.label).toBe("5.6 High");
+    await worker.assertSelectedEffort(page, mode);
+    expect(await page.locator("#prompt-textarea").innerText()).toBe("Draft");
+  } finally {
+    await browser.close();
+  }
+}, 30_000);
+
 test.skipIf(!process.env.CHATGPT_DOM_TEST_BROWSER)("November 23 picker fails closed when 6.2 is requested on an older account whose Latest still serves GPT-6", async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHATGPT_DOM_TEST_BROWSER, headless: true });
   try {
