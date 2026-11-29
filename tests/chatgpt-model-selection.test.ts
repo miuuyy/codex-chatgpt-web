@@ -131,3 +131,41 @@ test("coexisting Latest and 6 rows resolve 6 to explicit 6 and 6.2 to Latest wit
     expect(matched).toEqual([expectedRow]);
   }
 });
+
+test("GPT-5.6 row accepts the observed retirement notice in English and Simplified Chinese without weakening exact identity (#1013)", async () => {
+  // Observed 2026-11-29. English (PR #1017): "Leaving on December 23". Simplified Chinese
+  // (zh-CN UI): the notice renders in its own span, so the accessible name gains one space
+  // between the two inline spans while textContent concatenates without any.
+  const zhNotice = "将于 12月23日 下线";
+  for (const [labels, accepted] of [
+    [["GPT-5.6 Sol"], true],
+    [["GPT-5.6 Sol Pro"], true],
+    [["GPT-5.6 Sol Leaving on December 23"], true],
+    [["GPT-5.6 SolLeaving on December 23"], true],
+    [[`GPT-5.6 Sol ${zhNotice}`], true],
+    [[`GPT-5.6 Sol${zhNotice}`], true],
+    [["GPT-5.6 Sol Pro Leaving on December 23"], true],
+    [[`GPT-5.6 Sol Pro ${zhNotice}`], true],
+    [["GPT-6 Sol Leaving on December 23"], false],
+    [[`GPT-6 Sol ${zhNotice}`], false],
+    [["GPT-5.6 Sol Preview"], false],
+    [["GPT-5.6 Sol 预览"], false],
+    [["GPT-5.6 Sol Leaving on December 23 (Preview)"], false],
+    [[`GPT-5.6 Sol ${zhNotice}（预览）`], false],
+    [["GPT-5.6 Sol 将于 12月30日 下线"], false],
+    [["GPT-5.6 Sol", "GPT-5.6 Sol Leaving on December 23"], false],
+    [[`GPT-5.6 Sol`, `GPT-5.6 Sol ${zhNotice}`], false],
+  ] as const) {
+    const menu = { menu: {
+      getByRole: (_role: string, options: { name: RegExp }) => ({
+        count: async () => labels.filter(label => options.name.test(label)).length,
+        getAttribute: async () => "true",
+        waitFor: async () => { throw new Error("Requested family is absent"); },
+      }),
+      locator: () => ({ count: async () => 1, getAttribute: async () => "true" }),
+    } } as unknown as Parameters<typeof selectChatGptModelFamily>[0];
+    const selection = selectChatGptModelFamily(menu, "5.6", async () => menu, "high");
+    if (accepted) expect(await selection).toBe(menu);
+    else await expect(selection).rejects.toThrow("could not be selected and verified");
+  }
+});
