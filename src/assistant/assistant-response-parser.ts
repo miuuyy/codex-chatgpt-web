@@ -273,7 +273,7 @@ export class AssistantResponseParser {
           kind: "protocol_error",
           code: "MISSING_RESPONSE_ENVELOPE",
           message:
-            "Phát hiện thẻ điều khiển chưa bọc đúng chuẩn ````markdown\\n<webResponse>...</webResponse>\\n````.",
+            "Phát hiện thẻ điều khiển chưa bọc trong 1 code block chứa `<webResponse>...</webResponse>`.",
           rawResponse,
         };
       }

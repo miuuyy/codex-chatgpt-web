@@ -734,7 +734,7 @@ export class AssistantResponsesService {
           JSON.stringify(lookupResult),
           "```",
           "</tool_result>",
-          "Hãy xuất `<tool_call>` thực thi với schema trên bọc trong 4-backtick + `<webResponse>...</webResponse>` hoặc trả lời trực tiếp bằng Markdown tự nhiên.",
+          "Hãy xuất `<tool_call>` thực thi với schema trên bọc trong 1 code block chứa `<webResponse>...</webResponse>` hoặc trả lời trực tiếp bằng Markdown tự nhiên.",
         ].join("\n\n");
         continue;
       }
