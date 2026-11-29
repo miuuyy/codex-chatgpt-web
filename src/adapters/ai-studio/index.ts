@@ -45,9 +45,12 @@ export {
   type SpeechSpeakerConfig,
 } from "./ai-studio-speech-worker";
 export {
+  AI_STUDIO_DEFAULT_DISABLED_TOOLS,
   AiStudioCapabilityPicker,
   type AiStudioCapabilityResult,
   type AiStudioCapabilityTarget,
+  type AiStudioToolToggleSpec,
+  type AiStudioToolsDisableResult,
 } from "./capability-picker";
 export {
   AiStudioModelProvider,

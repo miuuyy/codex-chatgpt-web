@@ -5,9 +5,11 @@ import { WebProviderAdapter } from "../src/adapters/web/web-provider-adapter";
 import { isTransientAiStudioWebError } from "../src/adapters/ai-studio/ai-studio-browser-worker";
 import {
   AI_STUDIO_CONVERSATION_ID_WAIT_TIMEOUT_MS,
+  AI_STUDIO_DEFAULT_DISABLED_TOOLS,
   AI_STUDIO_NEW_CHAT_URL,
   AiStudioAdapter,
   AiStudioBrowserWorker,
+  AiStudioCapabilityPicker,
   AiStudioModelProvider,
   aiStudioConversationKey,
   buildAiStudioConversationUrl,
@@ -1541,5 +1543,277 @@ describe("Google AI Studio Web Adapter (Playwright CDP)", () => {
     expect(dialogOpen).toBe(false);
     expect(order).toEqual(["dismiss:welcome", "click:composer"]);
     expect(composerText).toBe("Xin chào");
+  });
+
+  test("AiStudioCapabilityPicker tắt 5 tool mặc định khi vào trang lần đầu (kể cả nhóm Tools đang thu gọn) và cache theo tab SPA", async () => {
+    const picker = new AiStudioCapabilityPicker();
+    let currentUrl = "https://aistudio.google.com/prompts/new_chat?model=gemini-4-hydrogen";
+    let toolsExpanded = false;
+    const toggleStates: Record<string, boolean> = {
+      structuredOutputTooltip: false,
+      codeExecutionTooltip: true,
+      functionCallingTooltip: false,
+      searchAsAToolTooltip: true,
+      browseAsAToolTooltip: true,
+    };
+    const clickLog: string[] = [];
+
+    const makeSwitchLocator = (testId: string) => {
+      const loc = {
+        page: () => fakePage,
+        first: () => loc,
+        isVisible: async () => toolsExpanded,
+        getAttribute: async (attr: string) => {
+          if (attr === "aria-checked") return toggleStates[testId] ? "true" : "false";
+          if (attr === "aria-disabled") return "false";
+          return null;
+        },
+        isDisabled: async () => false,
+        scrollIntoViewIfNeeded: async () => {},
+        boundingBox: async () => ({ x: 1100, y: 300, width: 40, height: 24 }),
+        hover: async () => {},
+        click: async () => {
+          clickLog.push(`toggle:${testId}`);
+          toggleStates[testId] = !toggleStates[testId];
+        },
+      };
+      return loc;
+    };
+
+    const fakePage = {
+      url: () => currentUrl,
+      waitForTimeout: async () => {},
+      mouse: { move: async () => {} },
+      keyboard: { press: async () => {} },
+      evaluate: async (_fn: unknown, arg?: { targetId?: string }) =>
+        arg?.targetId === "gemini-4-hydrogen",
+      locator: (selector: string) => {
+        if (selector.includes("Expand or collapse tools")) {
+          if (selector.includes("settings-group-header")) {
+            const headerLoc = {
+              first: () => headerLoc,
+              getAttribute: async (attr: string) =>
+                attr === "class"
+                  ? `settings-item settings-group-header ${toolsExpanded ? "expanded" : ""}`
+                  : null,
+            };
+            return headerLoc;
+          }
+          const expandLoc = {
+            page: () => fakePage,
+            first: () => expandLoc,
+            isVisible: async () => true,
+            scrollIntoViewIfNeeded: async () => {},
+            boundingBox: async () => ({ x: 1050, y: 200, width: 28, height: 28 }),
+            hover: async () => {},
+            click: async () => {
+              clickLog.push("expand:tools");
+              toolsExpanded = true;
+            },
+          };
+          return expandLoc;
+        }
+        for (const testId of Object.keys(toggleStates)) {
+          if (selector.includes(testId)) {
+            return makeSwitchLocator(testId);
+          }
+        }
+        const fallbackLoc = {
+          first: () => fallbackLoc,
+          isVisible: async () => false,
+          waitFor: async () => {},
+        };
+        return fallbackLoc;
+      },
+    } as never;
+
+    const target = picker.resolveTarget("ai-studio/gemini-4-hydrogen", "high");
+    const firstTurn = await picker.ensureCapabilityDetailed(fakePage, target);
+    expect(firstTurn.modelSelected).toBe(true);
+    expect(firstTurn.toolsDisabled).toBe(true);
+    expect(firstTurn.disabledTools).toEqual([
+      "Code execution",
+      "Grounding with Google Search",
+      "URL context",
+    ]);
+    expect(toolsExpanded).toBe(true);
+    expect(toggleStates).toEqual({
+      structuredOutputTooltip: false,
+      codeExecutionTooltip: false,
+      functionCallingTooltip: false,
+      searchAsAToolTooltip: false,
+      browseAsAToolTooltip: false,
+    });
+    expect(clickLog).toEqual([
+      "expand:tools",
+      "toggle:codeExecutionTooltip",
+      "toggle:searchAsAToolTooltip",
+      "toggle:browseAsAToolTooltip",
+    ]);
+
+    // Turn 2 trên cùng SPA tab sau khi URL đổi sang /prompts/{id}: bỏ qua nhờ cache
+    currentUrl = "https://aistudio.google.com/prompts/1f4VKkbKG5PxctRMKVZN4bR3TRBcc1ROb";
+    toggleStates.searchAsAToolTooltip = true;
+    const prevClicks = clickLog.length;
+    const secondTurn = await picker.ensureCapabilityDetailed(fakePage, target);
+    expect(secondTurn.toolsDisabled).toBe(true);
+    expect(clickLog.length).toBe(prevClicks);
+
+    // Sau clearCache(page) (reload / goto mới): kiểm tra và tắt lại ngay
+    picker.clearCache(fakePage);
+    const afterReload = await picker.ensureCapabilityDetailed(fakePage, target);
+    expect(afterReload.disabledTools).toEqual(["Grounding with Google Search"]);
+    expect(toggleStates.searchAsAToolTooltip).toBe(false);
+  });
+
+  test("AiStudioCapabilityPicker xử lý đồng nhất cả 5 chip (kể cả toggle disabled) và chạy cho cả Codex (runTurn) lẫn Assistant (runManagedTurn)", async () => {
+    expect(AI_STUDIO_DEFAULT_DISABLED_TOOLS.map((item) => item.label)).toEqual([
+      "Structured outputs",
+      "Code execution",
+      "Function calling",
+      "Grounding with Google Search",
+      "URL context",
+    ]);
+
+    const createToolsPage = () => {
+      const states: Record<string, { checked: boolean; disabled?: boolean }> = {
+        structuredOutputTooltip: { checked: true },
+        codeExecutionTooltip: { checked: true },
+        functionCallingTooltip: { checked: true, disabled: true },
+        searchAsAToolTooltip: { checked: true },
+        browseAsAToolTooltip: { checked: true },
+      };
+      const fakePage = {
+        url: () => "https://aistudio.google.com/prompts/new_chat?model=gemini-4-hydrogen",
+        waitForTimeout: async () => {},
+        keyboard: { press: async () => {} },
+        on: () => {},
+        off: () => {},
+        reload: async () => {},
+        goto: async () => {},
+        evaluate: async (_fn: unknown, arg?: Record<string, unknown>) => {
+          if (arg === undefined) return { waaReady: true, pageAgeMs: 5_000 };
+          if (arg && "expectedModel" in arg) return true;
+          return false;
+        },
+        locator: (selector: string) => {
+          if (selector.includes("Enter a prompt")) {
+            const composerLoc = {
+              first: () => composerLoc,
+              locator: () => composerLoc,
+              waitFor: async () => {},
+              isVisible: async () => true,
+            };
+            return composerLoc;
+          }
+          for (const [testId, state] of Object.entries(states)) {
+            if (selector.includes(testId)) {
+              const switchLoc = {
+                first: () => switchLoc,
+                isVisible: async () => true,
+                getAttribute: async (attr: string) => {
+                  if (attr === "aria-checked") return state.checked ? "true" : "false";
+                  if (attr === "aria-disabled") return state.disabled ? "true" : "false";
+                  return null;
+                },
+                isDisabled: async () => Boolean(state.disabled),
+                click: async () => {
+                  if (!state.disabled) state.checked = !state.checked;
+                },
+              };
+              return switchLoc;
+            }
+          }
+          const emptyLoc = {
+            first: () => emptyLoc,
+            isVisible: async () => false,
+            waitFor: async () => {},
+            innerText: async () => "Run",
+          };
+          return emptyLoc;
+        },
+      } as never;
+      return { fakePage, states };
+    };
+
+    // 1. Luồng Codex (runTurn -> AiStudioBrowserWorker.prepareProvider)
+    const codexAdapter = new AiStudioAdapter();
+    const codexWorker = (codexAdapter as unknown as { worker: AiStudioBrowserWorker }).worker;
+    const codexPageBox = createToolsPage();
+    const codexPrepareSpy = spyOn(
+      codexWorker as unknown as { prepareProvider: (p: unknown, o: unknown) => Promise<void> },
+      "prepareProvider",
+    );
+    await (
+      codexWorker as unknown as { prepareProvider: (p: unknown, o: unknown) => Promise<void> }
+    ).prepareProvider(codexPageBox.fakePage, {
+      prompt: "hi",
+      modelSlug: "ai-studio/gemini-4-hydrogen",
+      reasoning: "high",
+    });
+    expect(codexPrepareSpy).toHaveBeenCalledTimes(1);
+    expect(codexPageBox.states.structuredOutputTooltip?.checked).toBe(false);
+    expect(codexPageBox.states.codeExecutionTooltip?.checked).toBe(false);
+    expect(codexPageBox.states.functionCallingTooltip?.checked).toBe(true); // bị aria-disabled nên giữ nguyên
+    expect(codexPageBox.states.searchAsAToolTooltip?.checked).toBe(false);
+    expect(codexPageBox.states.browseAsAToolTooltip?.checked).toBe(false);
+
+    // 2. Luồng Assistant (runManagedTurn -> WebTurnEngine.runManagedTurn -> AiStudioBrowserWorker.executeTurn)
+    const assistantAdapter = new AiStudioAdapter();
+    const assistantEngine = (assistantAdapter as unknown as { engine: { lifecycleOps: unknown } })
+      .engine;
+    const assistantWorker = (
+      assistantAdapter as unknown as { worker: AiStudioBrowserWorker }
+    ).worker;
+    const assistantPageBox = createToolsPage();
+    assistantEngine.lifecycleOps = {
+      resolveDescriptorPath: () => "/tmp/fake-launcher.json",
+      startTurn: async () => ({
+        surfaceId: "assistant-surface-1",
+        conversationId: undefined,
+        reused: false,
+        connection: {
+          browser: { close: async () => {} },
+          page: assistantPageBox.fakePage,
+        },
+      }),
+      endTurn: async () => {},
+      heartbeatTurn: async () => {},
+      closeTurn: async () => {},
+    };
+    const baseExecSpy = spyOn(BaseWebBrowserWorker.prototype, "executeTurn").mockImplementation(
+      async function (this: AiStudioBrowserWorker, page: unknown, options: unknown) {
+        await (
+          this as unknown as {
+            prepareProvider: (p: unknown, o: unknown) => Promise<void>;
+          }
+        ).prepareProvider(page, options);
+        return {
+          rawResponse: "Xin chào từ Assistant",
+          conversationId: "1f4VKkbKG5PxctRMKVZN4bR3TRBcc1ROb",
+        };
+      },
+    );
+    try {
+      const managedResult = await assistantAdapter.runManagedTurn(
+        {
+          modelId: "ai-studio/gemini-4-hydrogen",
+          prompt: "Xin chào",
+          conversationKey: "a".repeat(64),
+          connectorIdentity: "ai-studio:assistant",
+          isNewConversation: true,
+        },
+        { headers: new Headers() },
+      );
+      expect(managedResult.rawResponse).toBe("Xin chào từ Assistant");
+      expect(assistantPageBox.states.structuredOutputTooltip?.checked).toBe(false);
+      expect(assistantPageBox.states.codeExecutionTooltip?.checked).toBe(false);
+      expect(assistantPageBox.states.searchAsAToolTooltip?.checked).toBe(false);
+      expect(assistantPageBox.states.browseAsAToolTooltip?.checked).toBe(false);
+    } finally {
+      baseExecSpy.mockRestore();
+      codexPrepareSpy.mockRestore();
+    }
+    void assistantWorker;
   });
 });

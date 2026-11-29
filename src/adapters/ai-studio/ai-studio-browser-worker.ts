@@ -268,6 +268,7 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
         );
         this.botGuardSettledPages.delete(page);
         this.botGuardSettledAt.delete(page);
+        this.capabilityPicker.clearCache(page);
         await page
           .reload({ waitUntil: "domcontentloaded", timeout: 25_000 })
           .catch(() => { });
@@ -472,6 +473,15 @@ export class AiStudioBrowserWorker extends BaseWebBrowserWorker<
     if (!capabilityResult.thinkingSelected) {
       console.warn(
         `[ai-studio-worker] Không thể chọn Thinking Level '${target.thinkingLevel}' cho '${target.modelSlug}' (giữ best-effort).`,
+      );
+    }
+    if (capabilityResult.disabledTools && capabilityResult.disabledTools.length > 0) {
+      console.info(
+        `[ai-studio-worker] Đã tắt các tool mặc định trên AI Studio: ${capabilityResult.disabledTools.join(", ")}.`,
+      );
+    } else if (capabilityResult.toolsDisabled === false) {
+      console.warn(
+        "[ai-studio-worker] Chưa xác nhận tắt hết 5 tool mặc định trên AI Studio (giữ best-effort).",
       );
     }
 

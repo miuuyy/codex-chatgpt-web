@@ -1,5 +1,6 @@
-import type { Page } from "playwright-core";
+import type { Locator, Page } from "playwright-core";
 import { ModelConfigStore } from "../../models/model-config-store";
+import { clickResilient } from "./ai-studio-human-timing";
 import {
   AiStudioModelProvider,
   type AiStudioModelRouteDefinition,
@@ -16,8 +17,81 @@ export interface AiStudioCapabilityTarget {
 export interface AiStudioCapabilityResult {
   readonly modelSelected: boolean;
   readonly thinkingSelected: boolean;
+  readonly toolsDisabled?: boolean;
+  readonly disabledTools?: readonly string[];
   readonly reason?: string;
 }
+
+export interface AiStudioToolToggleSpec {
+  readonly key: string;
+  readonly label: string;
+  readonly selectors: readonly string[];
+}
+
+export interface AiStudioToolsDisableResult {
+  readonly toolsPanelFound: boolean;
+  readonly checkedCount: number;
+  readonly disabledTools: readonly string[];
+  readonly skippedDisabledTools: readonly string[];
+  readonly failedTools: readonly string[];
+}
+
+export const AI_STUDIO_DEFAULT_DISABLED_TOOLS: readonly AiStudioToolToggleSpec[] = [
+  {
+    key: "structured_outputs",
+    label: "Structured outputs",
+    selectors: [
+      '[data-test-id="structuredOutputTooltip"] button[role="switch"]',
+      ".structured-output-toggle button[role=\"switch\"]",
+      'button[role="switch"][aria-label="Structured outputs"]',
+    ],
+  },
+  {
+    key: "code_execution",
+    label: "Code execution",
+    selectors: [
+      '[data-test-id="codeExecutionTooltip"] button[role="switch"]',
+      ".code-execution-toggle button[role=\"switch\"]",
+      'button[role="switch"][aria-label="Code execution"]',
+    ],
+  },
+  {
+    key: "function_calling",
+    label: "Function calling",
+    selectors: [
+      '[data-test-id="functionCallingTooltip"] button[role="switch"]',
+      ".function-calling-toggle button[role=\"switch\"]",
+      'button[role="switch"][aria-label="Function calling"]',
+    ],
+  },
+  {
+    key: "grounding_google_search",
+    label: "Grounding with Google Search",
+    selectors: [
+      '[data-test-id="searchAsAToolTooltip"] button[role="switch"]',
+      ".search-as-a-tool-toggle button[role=\"switch\"]",
+      'button[role="switch"][aria-label="Grounding with Google Search"]',
+    ],
+  },
+  {
+    key: "url_context",
+    label: "URL context",
+    selectors: [
+      '[data-test-id="browseAsAToolTooltip"] button[role="switch"]',
+      'ms-browse-as-a-tool button[role="switch"]',
+      'button[role="switch"][aria-label="Browse the url context"]',
+    ],
+  },
+] as const;
+
+const TOOLS_EXPAND_BUTTON_SELECTOR = 'button[aria-label="Expand or collapse tools"]';
+const TOOLS_GROUP_HEADER_SELECTOR =
+  '.settings-group-header:has(button[aria-label="Expand or collapse tools"]), .settings-group-header:has(.group-title:text-is("Tools"))';
+const RUN_SETTINGS_TOGGLE_SELECTORS = [
+  'button[aria-label="Toggle run settings"]',
+  'button[aria-label="Open run settings"]',
+  'button[aria-label="Run settings"]',
+] as const;
 
 const MODEL_SELECTOR_TRIGGERS = [
   "ms-model-selector button.model-selector-card",
@@ -56,9 +130,11 @@ function normalizeRemoteId(value?: string): string {
  */
 export class AiStudioCapabilityPicker {
   private readonly appliedByPage = new WeakMap<Page, string>();
+  private readonly toolsDisabledPages = new WeakSet<Page>();
 
   public clearCache(page: Page): void {
     this.appliedByPage.delete(page);
+    this.toolsDisabledPages.delete(page);
   }
 
   public resolveTarget(
@@ -92,7 +168,18 @@ export class AiStudioCapabilityPicker {
     const cacheKey = `${target.remoteModelId}:${target.thinkingLevel}`;
     const alreadyActiveModel = await this.isModelAlreadyActive(page, target);
     if (this.appliedByPage.get(page) === cacheKey && alreadyActiveModel) {
-      return { modelSelected: true, thinkingSelected: true };
+      if (this.toolsDisabledPages.has(page)) {
+        return { modelSelected: true, thinkingSelected: true, toolsDisabled: true };
+      }
+      const toolsOutcome = await this.ensureToolsDisabled(page).catch(() => undefined);
+      return {
+        modelSelected: true,
+        thinkingSelected: true,
+        toolsDisabled: Boolean(toolsOutcome && toolsOutcome.failedTools.length === 0),
+        ...(toolsOutcome && toolsOutcome.disabledTools.length > 0
+          ? { disabledTools: toolsOutcome.disabledTools }
+          : {}),
+      };
     }
 
     const modelOutcome = alreadyActiveModel
@@ -107,10 +194,19 @@ export class AiStudioCapabilityPicker {
       };
     }
 
+    if (!alreadyActiveModel) {
+      // Đổi model trên AI Studio có thể reset các tool toggles mặc định về trạng thái bật.
+      this.toolsDisabledPages.delete(page);
+    }
+
     const thinkingSelected = await this.ensureThinkingLevel(
       page,
       target.thinkingLevel,
     ).catch(() => false);
+
+    const toolsOutcome = this.toolsDisabledPages.has(page)
+      ? undefined
+      : await this.ensureToolsDisabled(page).catch(() => undefined);
 
     if (thinkingSelected) {
       this.appliedByPage.set(page, cacheKey);
@@ -118,6 +214,13 @@ export class AiStudioCapabilityPicker {
     return {
       modelSelected: true,
       thinkingSelected,
+      toolsDisabled: Boolean(
+        this.toolsDisabledPages.has(page) ||
+          (toolsOutcome && toolsOutcome.failedTools.length === 0),
+      ),
+      ...(toolsOutcome && toolsOutcome.disabledTools.length > 0
+        ? { disabledTools: toolsOutcome.disabledTools }
+        : {}),
     };
   }
 
@@ -337,5 +440,180 @@ export class AiStudioCapabilityPicker {
     }
     await page.keyboard.press("Escape").catch(() => {});
     return false;
+  }
+
+  /**
+   * Đảm bảo 5 tool mặc định trong nhóm Tools (`Structured outputs`, `Code execution`,
+   * `Function calling`, `Grounding with Google Search`, `URL context`) đều ở trạng thái TẮT
+   * khi vào trang lần đầu hoặc sau khi điều hướng / đổi model.
+   */
+  public async ensureToolsDisabled(
+    page: Page,
+    tools: readonly AiStudioToolToggleSpec[] = AI_STUDIO_DEFAULT_DISABLED_TOOLS,
+  ): Promise<AiStudioToolsDisableResult> {
+    if (typeof page.locator !== "function") {
+      return {
+        toolsPanelFound: false,
+        checkedCount: 0,
+        disabledTools: [],
+        skippedDisabledTools: [],
+        failedTools: [],
+      };
+    }
+
+    await this.ensureToolsSectionVisible(page);
+
+    let checkedCount = 0;
+    const disabledTools: string[] = [];
+    const skippedDisabledTools: string[] = [];
+    const failedTools: string[] = [];
+
+    for (const tool of tools) {
+      const switchLoc = await this.findVisibleSwitch(page, tool.selectors);
+      if (!switchLoc) continue;
+      checkedCount += 1;
+
+      const isDisabled = await this.isSwitchControlDisabled(switchLoc);
+      if (isDisabled) {
+        skippedDisabledTools.push(tool.label);
+        continue;
+      }
+
+      const checkedBefore = await this.isSwitchChecked(switchLoc);
+      if (!checkedBefore) continue;
+
+      let turnedOff = await this.clickToolSwitchOff(page, switchLoc);
+      if (!turnedOff) {
+        // Thử lại 1 lần nếu Angular Material vừa kịp nhận focus nhưng chưa đổi trạng thái
+        turnedOff = await this.clickToolSwitchOff(page, switchLoc);
+      }
+      if (turnedOff) {
+        disabledTools.push(tool.label);
+      } else {
+        failedTools.push(tool.label);
+      }
+    }
+
+    const toolsPanelFound = checkedCount > 0;
+    if (toolsPanelFound && failedTools.length === 0) {
+      this.toolsDisabledPages.add(page);
+    }
+
+    return {
+      toolsPanelFound,
+      checkedCount,
+      disabledTools,
+      skippedDisabledTools,
+      failedTools,
+    };
+  }
+
+  private async ensureToolsSectionVisible(page: Page): Promise<void> {
+    const hasAnyVisibleSwitch = await this.hasAnyVisibleToolSwitch(page);
+    if (hasAnyVisibleSwitch) return;
+
+    const expandBtn = page.locator(TOOLS_EXPAND_BUTTON_SELECTOR).first();
+    const headerLoc = page.locator(TOOLS_GROUP_HEADER_SELECTOR).first();
+    const expandVisible = await expandBtn.isVisible().catch(() => false);
+    if (!expandVisible) {
+      // Trên viewport hẹp, sidebar Run settings có thể đang đóng trong drawer
+      for (const toggleSel of RUN_SETTINGS_TOGGLE_SELECTORS) {
+        const panelToggle = page.locator(toggleSel).first();
+        if (await panelToggle.isVisible().catch(() => false)) {
+          await this.clickLocatorSafely(panelToggle);
+          await page.waitForTimeout?.(220);
+          break;
+        }
+      }
+    }
+
+    if (await expandBtn.isVisible().catch(() => false)) {
+      const headerClass =
+        (await headerLoc.getAttribute?.("class").catch(() => null)) ?? "";
+      const isCollapsed =
+        !headerClass.includes("expanded") || !(await this.hasAnyVisibleToolSwitch(page));
+      if (isCollapsed) {
+        await this.clickLocatorSafely(expandBtn);
+        await page.waitForTimeout?.(180);
+      }
+    }
+  }
+
+  private async hasAnyVisibleToolSwitch(page: Page): Promise<boolean> {
+    for (const tool of AI_STUDIO_DEFAULT_DISABLED_TOOLS) {
+      if (await this.findVisibleSwitch(page, tool.selectors)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private async findVisibleSwitch(
+    page: Page,
+    selectors: readonly string[],
+  ): Promise<Locator | undefined> {
+    for (const selector of selectors) {
+      const loc = page.locator(selector).first();
+      if (await loc.isVisible().catch(() => false)) {
+        return loc;
+      }
+    }
+    return undefined;
+  }
+
+  private async isSwitchControlDisabled(switchLoc: Locator): Promise<boolean> {
+    const ariaDisabled = await switchLoc
+      .getAttribute?.("aria-disabled")
+      .catch(() => null);
+    if (ariaDisabled === "true") return true;
+    return await switchLoc.isDisabled?.().catch(() => false) ?? false;
+  }
+
+  private async isSwitchChecked(switchLoc: Locator): Promise<boolean> {
+    const ariaChecked = await switchLoc
+      .getAttribute?.("aria-checked")
+      .catch(() => null);
+    if (ariaChecked === "true") return true;
+    if (ariaChecked === "false") return false;
+    const className =
+      (await switchLoc.getAttribute?.("class").catch(() => null)) ?? "";
+    return (
+      className.includes("mdc-switch--selected") ||
+      className.includes("mat-mdc-slide-toggle-checked")
+    );
+  }
+
+  private async clickToolSwitchOff(
+    page: Page,
+    switchLoc: Locator,
+  ): Promise<boolean> {
+    await this.clickLocatorSafely(switchLoc);
+    await page.waitForTimeout?.(140);
+    return !(await this.isSwitchChecked(switchLoc));
+  }
+
+  private async clickLocatorSafely(locator: Locator): Promise<void> {
+    const maybeWithPage = locator as unknown as { page?: () => Page };
+    if (typeof maybeWithPage.page === "function") {
+      try {
+        await clickResilient(locator, 2_000);
+        return;
+      } catch {
+        // Thử tiếp fallback click trực tiếp bên dưới
+      }
+    }
+    try {
+      await locator.click({ timeout: 2_000 });
+    } catch {
+      try {
+        await locator.click({ force: true, timeout: 1_500 });
+      } catch {
+        await locator
+          .evaluate?.((el) => {
+            (el as HTMLElement).click?.();
+          })
+          .catch(() => {});
+      }
+    }
   }
 }
