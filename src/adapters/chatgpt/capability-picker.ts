@@ -1,4 +1,8 @@
 import type { Page } from "playwright-core";
+import {
+  clickWithVerifiedCdpFallback,
+  type VerifiedClickState,
+} from "../web/browser/verified-cdp-click";
 import type {
   ChatGptCapabilityTarget,
   ChatGptThinkingEffort,
@@ -130,7 +134,7 @@ export class ChatGptCapabilityPicker {
     }
 
     try {
-      await trigger.click({ timeout: 2_000 });
+      await this.openPicker(page, trigger, 2_000, options?.signal);
       const menu = page.locator(CHATGPT_SELECTORS.openPickerMenu).last();
       await menu.waitFor({ state: "visible", timeout: 2_000 });
 
@@ -139,7 +143,11 @@ export class ChatGptCapabilityPicker {
         ? await this.ensureThinkingEffort(page, target.thinkingEffort, {
             switchedModel: Boolean(modelOutcome.switchedModel),
             inRadioListView: Boolean(modelOutcome.inRadioListView),
-          }).catch(() => false)
+            signal: options?.signal,
+          }).catch((error) => {
+            if (options?.signal?.aborted) throw error;
+            return false;
+          })
         : false;
 
       await this.closePickerMenuIfOpen(page);
@@ -166,6 +174,9 @@ export class ChatGptCapabilityPicker {
     } catch (error) {
       if (scope) await this.invalidateDocumentCache(page);
       await this.closePickerMenuIfOpen(page);
+      if (options?.signal?.aborted) {
+        throw new DOMException("ChatGPT capability selection aborted", "AbortError");
+      }
       if (!(await this.findVisibleTrigger(page))) {
         if (!target.isAccountDefault) {
           return {
@@ -187,6 +198,54 @@ export class ChatGptCapabilityPicker {
         effortAdjusted: false,
         reason: message,
       };
+    }
+  }
+
+  private async openPicker(
+    page: Page,
+    trigger: ReturnType<Page["locator"]>,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const result = await clickWithVerifiedCdpFallback(page, trigger, {
+      timeoutMs,
+      fallbackTimeoutMs: 4_000,
+      signal,
+      readState: () => trigger.evaluate(
+        (element, selectors): VerifiedClickState => {
+          const visible = (el: Element) => {
+            const rect = el.getBoundingClientRect();
+            const style = getComputedStyle(el);
+            return rect.width > 0 && rect.height > 0 &&
+              style.display !== "none" && style.visibility === "visible";
+          };
+          const triggers = Array.from(document.querySelectorAll(selectors.trigger))
+            .filter(visible);
+          if (triggers.length !== 1 || triggers[0] !== element ||
+              !element.isConnected) return "unsafe";
+          const menus = Array.from(document.querySelectorAll(selectors.menu))
+            .filter(visible);
+          const expanded = element.getAttribute("aria-expanded");
+          if (expanded === "true" && menus.length === 1) {
+            const controls = element.getAttribute("aria-controls");
+            if (controls && menus[0]?.id !== controls) return "unsafe";
+            return "satisfied";
+          }
+          if (expanded !== "false" || menus.length !== 0 ||
+              element.closest(':disabled, [aria-disabled="true"], [inert]')) {
+            return "unsafe";
+          }
+          return "ready";
+        },
+        {
+          trigger: CHATGPT_SELECTORS.modelPickerTrigger,
+          menu: CHATGPT_SELECTORS.openPickerMenu,
+        },
+        { timeout: 1_000 },
+      ),
+    });
+    if (result !== "playwright") {
+      console.debug(`[chatgpt-capability] picker open recovered via ${result}`);
     }
   }
 
@@ -489,7 +548,7 @@ export class ChatGptCapabilityPicker {
   private async ensureThinkingEffort(
     page: Page,
     targetEffort: ChatGptThinkingEffort,
-    context: { switchedModel: boolean; inRadioListView: boolean },
+    context: { switchedModel: boolean; inRadioListView: boolean; signal?: AbortSignal },
   ): Promise<boolean> {
     const trigger = await this.findVisibleTrigger(page);
     const currentAttr = trigger ? await this.readReasoningEffortAttr(trigger) : "";
@@ -503,7 +562,7 @@ export class ChatGptCapabilityPicker {
         return true;
       }
       if (!trigger) return false;
-      await trigger.click({ timeout: 2_500 });
+      await this.openPicker(page, trigger, 2_500, context.signal);
       await menu.waitFor({ state: "visible", timeout: 2_500 }).catch(() => {});
       if (!(await menu.isVisible().catch(() => false))) {
         return false;
@@ -515,7 +574,7 @@ export class ChatGptCapabilityPicker {
       await this.closePickerMenuIfOpen(page);
       const reopenedTrigger = await this.findVisibleTrigger(page);
       if (reopenedTrigger) {
-        await reopenedTrigger.click({ timeout: 2_500 });
+        await this.openPicker(page, reopenedTrigger, 2_500, context.signal);
         await menu.waitFor({ state: "visible", timeout: 2_500 }).catch(() => {});
       }
     }
