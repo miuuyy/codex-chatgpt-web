@@ -107,6 +107,14 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
     this.runtimeStates.delete(page);
   }
 
+  protected override async handleExecutionError(
+    _error: unknown,
+    page: Page,
+    _options: ChatGptBrowserRunOptions,
+  ): Promise<void> {
+    await this.capabilityPicker.invalidateDocumentCache(page);
+  }
+
   private attachNetworkTracker(page: Page): void {
     this.networkTrackers.get(page)?.cleanup();
     const inFlight = new Set<Request>();
@@ -253,6 +261,15 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
       {
         readyTimeoutMs: 5_000,
         signal: options.signal,
+        ...(options.conversationKey && options.retain !== false
+          ? {
+              cacheScope: {
+                conversationKey: options.conversationKey,
+                existingConversationId: options.existingConversationId,
+                launcherReused: options.launcherReused === true,
+              },
+            }
+          : {}),
       },
     );
     if (!capabilityResult.modelSelected) {
@@ -594,6 +611,7 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
   ): Promise<string | undefined> {
     const immediateId = parseChatGptConversationId(page.url());
     if (options.retain === false) {
+      await this.capabilityPicker.invalidateDocumentCache(page);
       return (
         immediateId ||
         this.retainedConversationIds.get(page) ||
@@ -615,7 +633,17 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
 
     if (resolved) {
       this.retainedConversationIds.set(page, resolved);
+      if (options.conversationKey && !options.signal?.aborted) {
+        await this.capabilityPicker.commitDocumentCache(
+          page,
+          options.conversationKey,
+          resolved,
+        );
+      } else {
+        await this.capabilityPicker.invalidateDocumentCache(page);
+      }
     } else {
+      await this.capabilityPicker.invalidateDocumentCache(page);
       console.warn(
         "[chatgpt-worker] ChatGPT did not expose /c/{id} URL yet; keeping launcher tab retained in-session.",
       );

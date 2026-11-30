@@ -4,6 +4,10 @@ import type {
   ChatGptThinkingEffort,
 } from "./model-provider";
 import { CHATGPT_SELECTORS } from "./selectors";
+import {
+  ChatGptCapabilityDocumentCache,
+  type ChatGptCapabilityCacheScope,
+} from "./capability-document-cache";
 
 const EFFORT_TO_SLIDER_STEP: Record<ChatGptThinkingEffort, number> = {
   none: 0,
@@ -24,6 +28,7 @@ export interface ChatGptCapabilityResult {
 export interface ChatGptCapabilityEnsureOptions {
   readonly readyTimeoutMs?: number;
   readonly signal?: AbortSignal;
+  readonly cacheScope?: ChatGptCapabilityCacheScope;
 }
 
 interface CachedCapabilityState {
@@ -36,9 +41,23 @@ interface CachedCapabilityState {
  */
 export class ChatGptCapabilityPicker {
   private readonly appliedByPage = new WeakMap<Page, CachedCapabilityState>();
+  private readonly documentCache = new ChatGptCapabilityDocumentCache();
 
   public clearCache(page: Page): void {
     this.appliedByPage.delete(page);
+  }
+
+  public async invalidateDocumentCache(page: Page): Promise<void> {
+    this.clearCache(page);
+    await this.documentCache.clear(page);
+  }
+
+  public async commitDocumentCache(
+    page: Page,
+    conversationKey: string,
+    conversationId: string,
+  ): Promise<void> {
+    await this.documentCache.commit(page, conversationKey, conversationId);
   }
 
   public async ensureCapability(
@@ -55,8 +74,10 @@ export class ChatGptCapabilityPicker {
     target: ChatGptCapabilityTarget,
     options?: ChatGptCapabilityEnsureOptions,
   ): Promise<ChatGptCapabilityResult> {
+    const scope = options?.cacheScope;
     const readiness = await this.waitForSelectorReady(page, options);
     if (readiness.kind !== "picker") {
+      if (scope) await this.invalidateDocumentCache(page);
       if (!target.isAccountDefault) {
         return {
           modelSelected: false,
@@ -70,6 +91,7 @@ export class ChatGptCapabilityPicker {
 
     const trigger = readiness.trigger;
     if (readiness.disabled) {
+      if (scope) await this.invalidateDocumentCache(page);
       return {
         modelSelected: false,
         effortAdjusted: false,
@@ -80,7 +102,24 @@ export class ChatGptCapabilityPicker {
     const cacheKey = `${target.modelSlug}:${target.thinkingEffort}`;
     const currentEffortAttr = await this.readReasoningEffortAttr(trigger);
     const cached = this.appliedByPage.get(page);
+    if (scope) {
+      if (
+        currentEffortAttr === target.thinkingEffort &&
+        await this.documentCache.consume(page, scope, cacheKey, target.thinkingEffort)
+      ) {
+        if (options?.signal?.aborted) {
+          await this.invalidateDocumentCache(page);
+          throw new DOMException("ChatGPT capability selection aborted", "AbortError");
+        }
+        console.debug("[chatgpt-capability] document cache hit; picker skipped");
+        return { modelSelected: true, effortAdjusted: true };
+      }
+      // Never fall back to the instance-local cache for a managed browser turn.
+      await this.invalidateDocumentCache(page);
+      console.debug("[chatgpt-capability] document cache miss; verifying picker");
+    }
     if (
+      !scope &&
       cached &&
       cached.key === cacheKey &&
       (cached.hasEffortAttr
@@ -106,10 +145,18 @@ export class ChatGptCapabilityPicker {
       await this.closePickerMenuIfOpen(page);
       if (modelOutcome.selected && effortAdjusted) {
         const latestEffortAttr = await this.readReasoningEffortAttr(trigger);
-        this.appliedByPage.set(page, {
-          key: cacheKey,
-          hasEffortAttr: Boolean(latestEffortAttr),
-        });
+        if (scope) {
+          // A model switch is not yet independently verified by the current
+          // picker implementation. Recheck it on the next turn before caching.
+          if (modelOutcome.verifiedModel === true && latestEffortAttr === target.thinkingEffort) {
+            await this.documentCache.arm(page, scope, cacheKey, latestEffortAttr);
+          }
+        } else {
+          this.appliedByPage.set(page, {
+            key: cacheKey,
+            hasEffortAttr: Boolean(latestEffortAttr),
+          });
+        }
       }
       return {
         modelSelected: modelOutcome.selected,
@@ -117,6 +164,7 @@ export class ChatGptCapabilityPicker {
         ...(modelOutcome.reason ? { reason: modelOutcome.reason } : {}),
       };
     } catch (error) {
+      if (scope) await this.invalidateDocumentCache(page);
       await this.closePickerMenuIfOpen(page);
       if (!(await this.findVisibleTrigger(page))) {
         if (!target.isAccountDefault) {
@@ -274,6 +322,7 @@ export class ChatGptCapabilityPicker {
     selected: boolean;
     switchedModel?: boolean;
     inRadioListView?: boolean;
+    verifiedModel?: boolean;
     reason?: string;
   }> {
     const menu = page.locator(CHATGPT_SELECTORS.openPickerMenu).last();
@@ -310,7 +359,7 @@ export class ChatGptCapabilityPicker {
       .catch(() => false);
 
     if (quickMatch) {
-      return { selected: true, switchedModel: false, inRadioListView: false };
+      return { selected: true, switchedModel: false, inRadioListView: false, verifiedModel: true };
     }
 
     const viewToggle = menu.locator(CHATGPT_SELECTORS.modelViewToggle).first();
@@ -408,7 +457,20 @@ export class ChatGptCapabilityPicker {
 
     const { targetRadio, alreadyChecked } = matched;
     if (alreadyChecked) {
-      return { selected: true, switchedModel: false, inRadioListView: true };
+      // Không đưa kết quả fuzzy matching vào cache xuyên turn.
+      // Ví dụ: "GPT-6.2" chứa "GPT-6" nhưng là hai model khác nhau.
+      const actualLabel = ((await targetRadio.innerText().catch(() => "")) || "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .toLowerCase();
+      const verifiedModel = actualLabel === normalizedTarget
+        || actualLabel.startsWith(`${normalizedTarget} `);
+      return {
+        selected: true,
+        switchedModel: false,
+        inRadioListView: true,
+        verifiedModel,
+      };
     }
 
     if (await this.isLocatorDisabled(targetRadio)) {

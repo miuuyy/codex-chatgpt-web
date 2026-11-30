@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **121** | ChatGPT mở Model Picker dư thừa giữa các retained turn do cache phụ thuộc instance worker và Playwright Page | `chatgpt`, `web`, `playwright`, `cdp`, `performance` | ⏳ Chờ User Test & Confirm | [121-chatgpt-cross-turn-capability-cache.md](./121-chatgpt-cross-turn-capability-cache.md) |
 | **120** | Tự động tắt 5 chip Tools mặc định trên Google AI Studio (`Structured outputs`, `Code execution`, `Function calling`, `Grounding with Google Search`, `URL context`) cho cả Codex & Assistant | `ai-studio`, `codex`, `assistant`, `playwright` | ⏳ Chờ User Test & Confirm | [120-ai-studio-disable-default-tool-toggles.md](./120-ai-studio-disable-default-tool-toggles.md) |
 | **119** | Ảnh đính kèm Turn 1 ChatGPT bị mất qua retry/failover & `insertPrompt`/`waitForUploadSettlement` nuốt lỗi upload (BUG-02 Phase 2) | `chatgpt`, `web`, `playwright` | ⏳ Chờ User Test & Confirm | [119-chatgpt-first-turn-image-attachments-lost-on-retry.md](./119-chatgpt-first-turn-image-attachments-lost-on-retry.md) |
 | **118** | ChatGPT Model Switcher chưa sẵn sàng/còn `disabled` sau khi composer hiện & click thừa radio model đã `aria-checked="true"` (BUG-02) | `chatgpt`, `web`, `playwright` | ⏳ Chờ User Test & Confirm | [118-chatgpt-model-selector-readiness-and-redundant-switching.md](./118-chatgpt-model-selector-readiness-and-redundant-switching.md) |
