@@ -119,6 +119,7 @@ import type {
 } from "./turn-progress";
 
 export { MAX_CHATGPT_BROWSER_TABS } from "./concurrency";
+const CHATGPT_DUPLICATE_TURN_RETRY_MS = 15_000;
 
 const workers = new Map<string, ChatGptBrowserWorker>();
 
@@ -2647,7 +2648,20 @@ export class ChatGptBrowserWorker {
     baseline: ChatGptSubmissionBaseline,
     signal?: AbortSignal,
   ): Promise<ChatGptSubmissionEvidence | undefined> {
-    const state = await this.submissionDomState(page, baseline.domCache, signal);
+    // ChatGPT can briefly render two copies of a turn container while a new chat becomes a conversation,
+    // notably with several tabs active. The identity check stays strict; only a short bounded re-read is allowed.
+    const duplicateDeadline = Date.now() + CHATGPT_DUPLICATE_TURN_RETRY_MS;
+    let state: Awaited<ReturnType<ChatGptBrowserWorker["submissionDomState"]>>;
+    for (;;) {
+      try {
+        state = await this.submissionDomState(page, baseline.domCache, signal);
+        break;
+      } catch (error) {
+        if (!/duplicate conversation turn identities/.test(error instanceof Error ? error.message : String(error))
+          || Date.now() >= duplicateDeadline) throw error;
+        await withBrowserTurnAbort(new Promise(resolveSleep => setTimeout(resolveSleep, 250)), signal);
+      }
+    }
     await this.reconcileMultipartHistory(page, baseline, state, signal);
     const evidence = chatGptSubmissionEvidence({
       initialTurnIdentities: baseline.initialTurnIdentities,

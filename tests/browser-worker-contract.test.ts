@@ -4720,3 +4720,27 @@ test("a stage that spans a system sleep is not charged for the slept time", asyn
   await stage;
   expect(outcome).toEqual(["ChatGPT browser stage timed out: probe"]);
 }, 10_000);
+
+test("submission evidence tolerates a transient duplicate turn identity but not a persistent one", async () => {
+  const make = (failures: number) => {
+    let calls = 0;
+    const worker = Object.create(ChatGptBrowserWorker.prototype) as {
+      currentSubmissionEvidence(page: unknown, baseline: unknown): Promise<string | undefined>;
+      submissionDomState: unknown; reconcileMultipartHistory: unknown;
+    };
+    worker.submissionDomState = async () => {
+      calls += 1;
+      if (calls <= failures) throw new Error("ChatGPT exposed duplicate conversation turn identities");
+      return { userIdentities: ["u"], responseIdentities: [], visibleStopButtonCount: 1 };
+    };
+    worker.reconcileMultipartHistory = async () => undefined;
+    return { worker, calls: () => calls };
+  };
+  const baseline = { initialTurnIdentities: [] };
+  const transient = make(2);
+  await transient.worker.currentSubmissionEvidence({}, baseline);
+  expect(transient.calls()).toBe(3);
+  const other = make(0);
+  other.worker.submissionDomState = async () => { throw new Error("some other failure"); };
+  await expect(other.worker.currentSubmissionEvidence({}, baseline)).rejects.toThrow("some other failure");
+});
