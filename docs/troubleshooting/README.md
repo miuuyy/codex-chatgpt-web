@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **129** | Gemini Mode/Model Picker thiếu readiness/CDP fallback, thiếu cross-turn document cache & `submitPrompt` Windows click timeout `1.5s` | `gemini`, `web`, `playwright`, `cdp`, `performance`, `cache` | ⏳ Chờ User Test & Confirm | [129-gemini-capability-picker-verified-cdp-fallback.md](./129-gemini-capability-picker-verified-cdp-fallback.md) |
 | **128** | ChatGPT upload nhiều ảnh lỗi HTTP 502 do chọn nhầm camera input không hỗ trợ multiple | `chatgpt`, `web`, `playwright`, `attachment` | ⏳ Chờ User Test & Confirm | [128-chatgpt-multiple-image-camera-input-selection.md](./128-chatgpt-multiple-image-camera-input-selection.md) |
 | **127** | ChatGPT Free/Plus capability readiness, xác minh model và effort sau thao tác, không cache trạng thái chưa xác minh | `chatgpt`, `web`, `playwright`, `performance`, `cache` | ⏳ Chờ User Test & Confirm | [127-chatgpt-free-plus-capability-verification.md](./127-chatgpt-free-plus-capability-verification.md) |
 | **126** | Composer mất nội dung trước khi Send; xác minh insertion và tránh click Send lặp khi timeout | `chatgpt`, `web`, `playwright`, `performance` | ⏳ Chờ User Test & Confirm | [126-chatgpt-composer-insertion-and-submit-verification.md](./126-chatgpt-composer-insertion-and-submit-verification.md) |

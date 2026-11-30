@@ -1,4 +1,5 @@
 import type { Locator, Page } from "playwright-core";
+import { PerformanceTurnContext } from "../web/execution/performance-turn-context";
 import {
   BaseWebBrowserWorker,
   BrowserHardTimeoutError,
@@ -185,11 +186,16 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
     page: Page,
     options: GeminiBrowserRunOptions,
   ): Promise<void> {
+    const metrics = PerformanceTurnContext.get(page);
+    const measure = <T>(field: string, operation: () => Promise<T>): Promise<T> =>
+      metrics ? metrics.measure(field, operation) : operation();
     this.assertNotAuthRedirect(page.url());
-    await this.waitForVisibleComposer(page, 20_000, options.signal);
+    await measure("composerReadyMs", () =>
+      this.waitForVisibleComposer(page, 20_000, options.signal),
+    );
 
-    await this.clipboardSalvage.setupHook(page);
-    await this.waitForComposerIdle(page);
+    await measure("clipboardSetupMs", () => this.clipboardSalvage.setupHook(page));
+    await measure("composerIdleMs", () => this.waitForComposerIdle(page));
 
     if (options.retain === false && options.isNewConversation) {
       await this.capabilityPicker
@@ -201,9 +207,24 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
       options.modelSlug || GEMINI_DEFAULT_MODEL_SLUG,
       options.reasoning,
     );
-    const capabilityResult = await this.capabilityPicker.ensureCapabilityDetailed(
-      page,
-      target,
+    const capabilityResult = await measure("modelSelectionMs", () =>
+      this.capabilityPicker.ensureCapabilityDetailed(
+        page,
+        target,
+        {
+          readyTimeoutMs: 10_000,
+          signal: options.signal,
+          ...(options.conversationKey && options.retain !== false
+            ? {
+                cacheScope: {
+                  conversationKey: options.conversationKey,
+                  existingConversationId: options.existingConversationId,
+                  launcherReused: options.launcherReused === true,
+                },
+              }
+            : {}),
+        },
+      ),
     );
     if (!capabilityResult.modelSelected) {
       throw new Error(
@@ -353,7 +374,10 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
 
     const submitDeadline = Date.now() + 15_000;
     let attempt = 0;
-    let clickedAtLeastOnce = false;
+    let clickAttempted = false;
+    let clickOutcome: "none" | "acknowledged" | "timeout" | "error" = "none";
+    let trialFailures = 0;
+    let lastComposerLength: number | null = null;
 
     while (Date.now() < submitDeadline) {
       if (options.signal?.aborted) {
@@ -371,18 +395,25 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
       const composerText = (
         (await composerLocator.textContent({ timeout: 1_500 }).catch(() => "")) ?? ""
       ).trim();
+      lastComposerLength = composerText.length;
 
       if (
         Boolean(stopVisible) ||
-        (clickedAtLeastOnce && composerText.length === 0)
+        (clickAttempted && composerText.length === 0)
       ) {
         return;
       }
 
-      if (!clickedAtLeastOnce && composerText.length === 0) {
+      if (!clickAttempted && composerText.length === 0) {
         throw new Error(
           "[gemini-worker] Composer trống trước khi bấm nút Send.",
         );
+      }
+
+      // Một khi đã dispatch click Send, chỉ quan sát postcondition (tránh gửi lặp khi click timeout).
+      if (clickAttempted) {
+        await page.waitForTimeout(250);
+        continue;
       }
 
       const sendLocator = await this.findVisibleLocator(
@@ -394,12 +425,29 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
         : false;
 
       if (sendLocator && canClickSend) {
-        const clickOk = await sendLocator
-          .click({ timeout: 1_500 })
-          .then(() => true)
-          .catch(() => false);
-        if (clickOk) {
-          clickedAtLeastOnce = true;
+        try {
+          await sendLocator.click({
+            trial: true,
+            timeout: Math.max(1, Math.min(2_000, submitDeadline - Date.now())),
+          });
+        } catch {
+          trialFailures += 1;
+          await page.waitForTimeout(200);
+          continue;
+        }
+
+        if (Date.now() >= submitDeadline) break;
+        clickAttempted = true;
+        try {
+          await sendLocator.click({
+            timeout: Math.max(1, Math.min(4_000, submitDeadline - Date.now())),
+          });
+          clickOutcome = "acknowledged";
+        } catch (error) {
+          clickOutcome =
+            error instanceof Error && error.name === "TimeoutError"
+              ? "timeout"
+              : "error";
         }
       } else if (attempt >= 2 && attempt % 2 === 0) {
         await composerLocator.focus().catch(() => {});
@@ -407,11 +455,11 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
         await page.keyboard.press("Backspace").catch(() => {});
       }
 
-      await page.waitForTimeout(350);
+      await page.waitForTimeout(300);
     }
 
     throw new Error(
-      "[gemini-worker] Không thể xác nhận prompt đã được gửi trong 15 giây.",
+      `[gemini-worker] Không thể xác nhận prompt đã được gửi trong 15 giây (clickAttempted=${clickAttempted}, clickOutcome=${clickOutcome}, trialFailures=${trialFailures}, composerLength=${lastComposerLength ?? "unreadable"}).`,
     );
   }
 
@@ -536,6 +584,7 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
   ): Promise<string | undefined> {
     const immediateId = parseGeminiConversationId(page.url());
     if (options.retain === false) {
+      await this.capabilityPicker.invalidateDocumentCache(page);
       return (
         immediateId ||
         this.retainedConversationIds.get(page) ||
@@ -557,7 +606,17 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
 
     if (resolved) {
       this.retainedConversationIds.set(page, resolved);
+      if (options.conversationKey && !options.signal?.aborted) {
+        await this.capabilityPicker.commitDocumentCache(
+          page,
+          options.conversationKey,
+          resolved,
+        );
+      } else {
+        await this.capabilityPicker.invalidateDocumentCache(page);
+      }
     } else {
+      await this.capabilityPicker.invalidateDocumentCache(page);
       console.warn(
         "[gemini-worker] Gemini did not expose /app/{id} URL yet; keeping launcher tab retained in-session.",
       );

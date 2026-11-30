@@ -416,4 +416,230 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
     expect(result.thinkingSelected).toBe(true);
     expect(clickedText).toBe("Cao Cực kỳ kỹ lưỡng");
   });
+
+  test("GeminiCapabilityPicker dùng CDP fallback khi mở Mode Picker bị Playwright TimeoutError và không lặp khi unsafe", async () => {
+    const picker = new GeminiCapabilityPicker();
+    let menuVisible = false;
+    let triggerReadState: "ready" | "unsafe" = "ready";
+    const cdpEvents: string[] = [];
+
+    const timeoutErr = () => {
+      const err = new Error("locator.click: Timeout 2500ms exceeded");
+      err.name = "TimeoutError";
+      return err;
+    };
+
+    const makeFakeElementHandle = () => ({
+      evaluate: async (fn: (el: unknown) => unknown) => {
+        const fakeEl = {
+          isConnected: true,
+          closest: () => null,
+          getBoundingClientRect: () => ({ left: 100, top: 200, width: 80, height: 32 }),
+        };
+        const origWin = (globalThis as { window?: unknown }).window;
+        const origDoc = (globalThis as { document?: unknown }).document;
+        const origGetComputed = (globalThis as { getComputedStyle?: unknown }).getComputedStyle;
+        (globalThis as Record<string, unknown>).window = {
+          top: undefined,
+          innerWidth: 1280,
+          innerHeight: 800,
+        };
+        ((globalThis as Record<string, unknown>).window as Record<string, unknown>).top =
+          (globalThis as Record<string, unknown>).window;
+        (globalThis as Record<string, unknown>).document = {
+          elementFromPoint: () => fakeEl,
+        };
+        (globalThis as Record<string, unknown>).getComputedStyle = () => ({
+          visibility: "visible",
+          display: "block",
+          pointerEvents: "auto",
+        });
+        try {
+          return fn(fakeEl);
+        } finally {
+          (globalThis as Record<string, unknown>).window = origWin;
+          (globalThis as Record<string, unknown>).document = origDoc;
+          (globalThis as Record<string, unknown>).getComputedStyle = origGetComputed;
+        }
+      },
+      dispose: async () => {},
+    });
+
+    const triggerLocator = {
+      isVisible: async () => true,
+      isDisabled: async () => false,
+      getAttribute: async () => null,
+      click: async () => {
+        throw timeoutErr();
+      },
+      evaluate: async () => (menuVisible ? "satisfied" : triggerReadState),
+      elementHandle: async () => makeFakeElementHandle(),
+    };
+
+    const fakePage = {
+      waitForTimeout: async () => {},
+      keyboard: {
+        press: async () => {
+          menuVisible = false;
+        },
+      },
+      context: () => ({
+        newCDPSession: async () => ({
+          send: async (_method: string, params: { type: string }) => {
+            cdpEvents.push(params.type);
+            if (params.type === "mouseReleased") {
+              menuVisible = true;
+            }
+          },
+          detach: async () => {},
+        }),
+      }),
+      locator: (selector: string) => {
+        if (selector.includes("bard-mode-menu-button")) {
+          return { first: () => triggerLocator, count: async () => 1 };
+        }
+        if (selector.includes("gem-mode-menu")) {
+          return {
+            first: () => ({
+              isVisible: async () => menuVisible,
+              waitFor: async () => {
+                if (!menuVisible) throw timeoutErr();
+              },
+              locator: (inner: string) => {
+                if (inner.includes("thinking_level")) {
+                  return {
+                    first: () => ({
+                      isVisible: async () => true,
+                      getAttribute: async () => "sub-id",
+                      hover: async () => {},
+                      click: async () => {},
+                    }),
+                  };
+                }
+                return {
+                  count: async () => 1,
+                  nth: () => ({
+                    isVisible: async () => true,
+                    innerText: async () => "4 Hydrogen",
+                    getAttribute: async (n: string) => (n === "aria-checked" ? "true" : null),
+                  }),
+                };
+              },
+            }),
+          };
+        }
+        if (selector === "#sub-id") {
+          return {
+            isVisible: async () => true,
+            locator: () => ({
+              count: async () => 1,
+              nth: () => ({
+                isVisible: async () => true,
+                innerText: async () => "Medium",
+                getAttribute: async (n: string) => (n === "aria-checked" ? "true" : null),
+              }),
+            }),
+          };
+        }
+        return { first: () => ({ isVisible: async () => false }) };
+      },
+    } as unknown as Page;
+
+    const recovered = await picker.ensureCapabilityDetailed(fakePage, {
+      modelSlug: "gemini/4-hydrogen",
+      modelLabel: "4 Hydrogen",
+      thinkingEffort: "medium",
+      isAccountDefault: true,
+    });
+    expect(recovered.modelSelected).toBe(true);
+    expect(recovered.thinkingSelected).toBe(true);
+    expect(cdpEvents).toEqual(["mouseMoved", "mousePressed", "mouseReleased"]);
+
+    // Khi state là unsafe, tuyệt đối không dispatch thêm CDP mouse event
+    picker.clearCache(fakePage);
+    menuVisible = false;
+    triggerReadState = "unsafe";
+    cdpEvents.length = 0;
+
+    const blocked = await picker.ensureCapabilityDetailed(fakePage, {
+      modelSlug: "gemini/4-neon",
+      modelLabel: "4 Neon",
+      thinkingEffort: "high",
+    });
+    expect(blocked.modelSelected).toBe(false);
+    expect(blocked.reason).toContain("CDP fallback failed");
+    expect(cdpEvents).toEqual([]);
+  });
+
+  test("GeminiCapabilityPicker không lưu cache nếu thinkingSelected thất bại", async () => {
+    const picker = new GeminiCapabilityPicker();
+    let triggerClicks = 0;
+    const fakePage = {
+      waitForTimeout: async () => {},
+      keyboard: { press: async () => {} },
+      locator: (selector: string) => {
+        if (selector.includes("bard-mode-menu-button")) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              click: async () => {
+                triggerClicks += 1;
+              },
+            }),
+          };
+        }
+        if (selector.includes("gem-mode-menu")) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              waitFor: async () => {},
+              locator: (inner: string) => {
+                if (inner.includes("thinking_level")) {
+                  return {
+                    first: () => ({
+                      isVisible: async () => true,
+                      getAttribute: async () => "sub-missing",
+                      hover: async () => {},
+                      click: async () => {},
+                    }),
+                  };
+                }
+                return {
+                  count: async () => 1,
+                  nth: () => ({
+                    isVisible: async () => true,
+                    innerText: async () => "4 Hydrogen",
+                    getAttribute: async (n: string) => (n === "aria-checked" ? "true" : null),
+                  }),
+                };
+              },
+            }),
+          };
+        }
+        if (selector === "#sub-missing") {
+          return {
+            isVisible: async () => false,
+            waitFor: async () => {
+              throw new Error("submenu missing");
+            },
+          };
+        }
+        return { first: () => ({ isVisible: async () => false }) };
+      },
+    } as unknown as Page;
+
+    const target = {
+      modelSlug: "gemini/4-hydrogen",
+      modelLabel: "4 Hydrogen",
+      thinkingEffort: "high" as const,
+      isAccountDefault: true,
+    };
+    const first = await picker.ensureCapabilityDetailed(fakePage, target);
+    expect(first.modelSelected).toBe(true);
+    expect(first.thinkingSelected).toBe(false);
+
+    // Lần 2 không được hit cache vì lần 1 chưa xác minh xong thinkingSelected
+    await picker.ensureCapabilityDetailed(fakePage, target);
+    expect(triggerClicks).toBe(2);
+  });
 });
