@@ -146,11 +146,31 @@ export function evaluateRecording(
   const data = object(session);
   const turns = records(data.turns);
   const events = records(data.tabEvents);
-  const ownedIds = new Set(traces.filter(trace => invocations.some(invocation =>
-    invocation.threadId === trace.threadId
-    && trace.capturedAt >= invocation.startedAt - 1000
-    && trace.capturedAt <= invocation.endedAt + 1000,
-  )).map(trace => trace.traceId));
+  // capturedAt is recorded during the actual browser turn. Padding both
+  // invocation boundaries by 1s incorrectly correlates adjacent retained
+  // invocations when the runner uses its normal 500ms inter-turn gap.
+  // Require a strict time window and exactly one owning invocation per trace.
+  const ownersByTrace = new Map<string, Set<number>>();
+  for (const trace of traces) {
+    invocations.forEach((invocation, index) => {
+      if (
+        invocation.threadId === trace.threadId
+        && trace.capturedAt >= invocation.startedAt
+        && trace.capturedAt <= invocation.endedAt
+      ) {
+        const owners = ownersByTrace.get(trace.traceId) ?? new Set<number>();
+        owners.add(index);
+        ownersByTrace.set(trace.traceId, owners);
+      }
+    });
+  }
+  const ownerByTrace = new Map<string, number>();
+  for (const [traceId, owners] of ownersByTrace) {
+    if (owners.size === 1) {
+      ownerByTrace.set(traceId, [...owners][0]);
+    }
+  }
+  const ownedIds = new Set(ownerByTrace.keys());
   const owned = turns.filter(turn => typeof turn.traceId === "string" && ownedIds.has(turn.traceId));
   const foreign = turns.filter(turn => !owned.includes(turn));
   const completed = owned.filter(turn => turn.status === "completed");
@@ -162,12 +182,9 @@ export function evaluateRecording(
   if (foreign.length) reasons.push("unattributed_browser_turns");
   if (owned.some(turn => turn.modelId !== MODEL || turn.providerId !== "chatgpt")) reasons.push("unexpected_provider_or_model");
   if (new Set(owned.map(turn => turn.profileId)).size > 1) reasons.push("profile_changed");
-  const matchedByInvocation = invocations.map(invocation => {
-    const ids = new Set(traces.filter(trace => trace.threadId === invocation.threadId
-      && trace.capturedAt >= invocation.startedAt - 1000
-      && trace.capturedAt <= invocation.endedAt + 1000).map(trace => trace.traceId));
-    return owned.filter(turn => typeof turn.traceId === "string" && ids.has(turn.traceId));
-  });
+  const matchedByInvocation = invocations.map((_, index) =>
+    owned.filter(turn => typeof turn.traceId === "string"
+      && ownerByTrace.get(turn.traceId) === index));
   const successful = invocations.every((invocation, index) =>
     Boolean(invocation.threadId)
     && invocation.exitCode === 0 && invocation.completed && invocation.exactReply

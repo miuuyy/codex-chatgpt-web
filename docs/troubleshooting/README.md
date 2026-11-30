@@ -5,6 +5,8 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **125** | Benchmark B03 báo invalid do cửa sổ correlation trace chồng lấn; xác định duy nhất invocation owner theo khoảng thời gian thực tế | `performance`, `benchmark`, `diagnostics` | ⏳ Chờ User Test & Confirm | [125-performance-benchmark-overlapping-trace-windows.md](./125-performance-benchmark-overlapping-trace-windows.md) |
+| **124** | ChatGPT reasoning effort không thay đổi do model radio view vô hiệu hóa Power; xác minh checked radio trước khi chuyển view và điều chỉnh effort qua Power menu item | `chatgpt`, `web`, `playwright`, `performance`, `cache` | ⏳ Chờ User Test & Confirm | [124-chatgpt-effort-slider-hidden-in-model-view.md](./124-chatgpt-effort-slider-hidden-in-model-view.md) |
 | **123** | Playwright click thành công nhưng Model Picker không mở; mở rộng Verified CDP Fallback để xử lý postcondition timeout phát hiện trong Phase 3A | `chatgpt`, `web`, `playwright`, `cdp`, `performance` | ⏳ Chờ User Test & Confirm | [123-chatgpt-picker-postcondition-timeout.md](./123-chatgpt-picker-postcondition-timeout.md) |
 | **122** | ChatGPT Model Picker timeout dù visible/enabled; bổ sung Shared Verified CDP Click Fallback với kiểm tra postcondition và hit-test | `chatgpt`, `web`, `playwright`, `cdp`, `performance` | ⏳ Chờ User Test & Confirm | [122-chatgpt-model-picker-verified-cdp-fallback.md](./122-chatgpt-model-picker-verified-cdp-fallback.md) |
 | **121** | ChatGPT mở Model Picker dư thừa giữa các retained turn do cache phụ thuộc instance worker và Playwright Page | `chatgpt`, `web`, `playwright`, `cdp`, `performance` | ⏳ Chờ User Test & Confirm | [121-chatgpt-cross-turn-capability-cache.md](./121-chatgpt-cross-turn-capability-cache.md) |

@@ -99,6 +99,61 @@ describe("PerformanceBenchmarkRunner", () => {
     expect(result.unattributedTurnCount).toBe(0);
   });
 
+  test("B03 correlates adjacent invocations with a 500ms gap", () => {
+    const result = evaluateRecording("B03", session([
+      turn("trace-a", "cold"),
+      turn("trace-b", "retained"),
+      turn("trace-c", "retained"),
+    ]), [
+      invocation("seed", 1000, 5000),
+      invocation("retained-1", 5500, 9500),
+      invocation("retained-2", 10000, 14000),
+    ], [
+      { threadId, traceId: "trace-a", capturedAt: 2000 },
+      { threadId, traceId: "trace-b", capturedAt: 5785 },
+      { threadId, traceId: "trace-c", capturedAt: 10258 },
+    ]);
+
+    expect(result.valid).toBe(true);
+    expect(result.reasons).toEqual([]);
+    expect(result.matchedTurnCount).toBe(3);
+    expect(result.unattributedTurnCount).toBe(0);
+  });
+
+  test("B03 rejects a trace outside invocation windows", () => {
+    const result = evaluateRecording("B03", session([
+      turn("trace-a", "cold"),
+      turn("trace-b", "retained"),
+    ]), [
+      invocation("seed", 1000, 5000),
+      invocation("retained-1", 5500, 9500),
+    ], [
+      { threadId, traceId: "trace-a", capturedAt: 2000 },
+      { threadId, traceId: "trace-b", capturedAt: 5250 },
+    ]);
+
+    expect(result.valid).toBe(false);
+    expect(result.reasons).toContain("unattributed_browser_turns");
+    expect(result.unattributedTurnCount).toBe(1);
+  });
+
+  test("B03 rejects ambiguous trace ownership", () => {
+    const result = evaluateRecording("B03", session([
+      turn("trace-a", "cold"),
+      turn("trace-b", "retained"),
+    ]), [
+      invocation("seed", 1000, 5000),
+      invocation("retained-1", 4500, 9500),
+    ], [
+      { threadId, traceId: "trace-a", capturedAt: 2000 },
+      { threadId, traceId: "trace-b", capturedAt: 4750 },
+    ]);
+
+    expect(result.valid).toBe(false);
+    expect(result.reasons).toContain("unattributed_browser_turns");
+    expect(result.unattributedTurnCount).toBe(1);
+  });
+
   test("B03 không hợp lệ nếu retained allocation sử dụng tab khác", () => {
     const result = evaluateRecording("B03", session([
       turn("trace-a", "cold"), turn("trace-b", "retained", "tab-b"),

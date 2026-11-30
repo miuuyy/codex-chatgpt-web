@@ -242,6 +242,13 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
     let viewMode: "simple" | "models" = "simple";
     let currentModel = "GPT-6.2";
     let sliderValue = 1;
+    let forceModelListVerification = false;
+    let triggerClicks = 0;
+    let hiddenSliderClicks = 0;
+    let powerMode = false;
+    let powerFocused = false;
+    let powerEnabled = true;
+    let powerIgnoresInput = false;
     const effortNames = ["none", "medium", "high"] as const;
     const pressedKeys: string[] = [];
 
@@ -251,30 +258,51 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
       nth(index: number) { return makeLocator(`${kind}:${index}`); },
       async count() {
         if (kind === "radios") return 3;
+        if (kind === "power") return powerMode ? 1 : 0;
         return 1;
       },
       async isVisible() {
         if (kind === "trigger") return true;
         if (kind === "menu") return menuOpen;
         if (kind === "toggle") return menuOpen && viewMode === "simple";
-        if (kind === "sliderRow") return menuOpen && viewMode === "simple";
+        // Live UI keeps the slider mounted and geometrically visible behind
+        // model radios, but marks it aria-hidden.
+        if (kind === "sliderRow") return menuOpen;
         return menuOpen;
       },
       async click() {
-        if (kind === "trigger") menuOpen = true;
-        if (kind === "toggle") viewMode = "models";
+        if (kind === "trigger") {
+          triggerClicks += 1;
+          menuOpen = true;
+        }
+        if (kind === "toggle") {
+          viewMode = "models";
+          powerFocused = false;
+        }
+        if (kind === "sliderRow" && (viewMode === "models" || powerMode)) {
+          hiddenSliderClicks += 1;
+          throw new Error("Model radio intercepts slider pointer events");
+        }
         if (kind === "radios:1") {
           currentModel = "GPT-6";
           viewMode = "simple";
         }
       },
       async waitFor() {},
+      async focus() {
+        if (kind === "power" && powerMode && powerEnabled) {
+          powerFocused = true;
+        }
+      },
       async getAttribute(name: string) {
         if (kind === "trigger" && name === "data-selected-reasoning-effort") {
           return effortNames[sliderValue];
         }
         if (kind === "sliderThumb" && name === "aria-valuenow") {
           return String(sliderValue);
+        }
+        if (kind === "sliderThumb" && name === "aria-hidden") {
+          return viewMode === "models" || powerMode ? "true" : null;
         }
         if (kind.startsWith("radios:") && name === "aria-checked") {
           const idx = Number(kind.split(":")[1]);
@@ -290,10 +318,19 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
         return "";
       },
       async evaluate(fn?: (el: unknown, arg?: unknown) => unknown, arg?: unknown) {
+        if (kind === "power") {
+          return powerMode && powerEnabled && menuOpen && viewMode === "simple" &&
+            (arg !== true || powerFocused);
+        }
         if (kind === "sliderThumb") {
           return { min: 0, max: 2, now: sliderValue };
         }
         if (kind === "menu" && arg && typeof arg === "object") {
+          const params = arg as { radioSel?: string; expectedLabel?: string };
+          if (powerMode && params.radioSel && powerEnabled && viewMode === "simple") {
+            return params.expectedLabel === currentModel;
+          }
+          if (forceModelListVerification) return false;
           const typed = arg as { expectedShort?: string; isDefault?: boolean };
           if (typed.isDefault && currentModel === "GPT-6.2") return true;
           return typed.expectedShort === "6" && currentModel === "GPT-6";
@@ -301,6 +338,7 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
         return fn ? false : undefined;
       },
       locator(selector: string) {
+        if (selector.includes('aria-label="Power"')) return makeLocator("power");
         if (selector.includes("model-picker-view-toggle")) return makeLocator("toggle");
         if (selector.includes("menuitemradio")) return makeLocator("radios");
         if (selector.includes("data-reasoning-slider")) return makeLocator("sliderRow");
@@ -318,9 +356,21 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
       keyboard: {
         async press(key: string) {
           pressedKeys.push(key);
-          if (key === "ArrowRight") sliderValue = Math.min(2, sliderValue + 1);
-          if (key === "ArrowLeft") sliderValue = Math.max(0, sliderValue - 1);
-          if (key === "Escape") menuOpen = false;
+          const canAdjust = powerMode
+            ? powerFocused && powerEnabled && !powerIgnoresInput && viewMode === "simple"
+            : viewMode === "simple";
+          if (canAdjust && key === "ArrowRight") {
+            sliderValue = Math.min(2, sliderValue + 1);
+          }
+          if (canAdjust && key === "ArrowLeft") {
+            sliderValue = Math.max(0, sliderValue - 1);
+          }
+          if (key === "Escape") {
+            menuOpen = false;
+            // The new UI preserves the model track across close/reopen.
+            if (!powerMode) viewMode = "simple";
+            powerFocused = false;
+          }
         },
       },
       async waitForTimeout() {},
@@ -339,6 +389,83 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
     expect(sliderValue).toBe(2);
     expect(pressedKeys).toContain("ArrowRight");
     expect(menuOpen).toBe(false);
+
+    // Regression from the live B03 probe: the requested model is already
+    // checked in radio view, while the old high-effort slider is aria-hidden.
+    picker.clearCache(fakePage);
+    forceModelListVerification = true;
+    triggerClicks = 0;
+    pressedKeys.length = 0;
+
+    const lowResult = await picker.ensureCapabilityDetailed(fakePage, {
+      modelSlug: "chatgpt/gpt-6",
+      modelLabel: "GPT-6",
+      shortUiVersion: "6",
+      isAccountDefault: false,
+      thinkingEffort: "none",
+    });
+
+    expect(lowResult).toEqual({ modelSelected: true, effortAdjusted: true });
+    expect(sliderValue).toBe(0);
+    expect(triggerClicks).toBe(2);
+    expect(hiddenSliderClicks).toBe(0);
+    expect(pressedKeys.filter(key => key === "ArrowLeft")).toHaveLength(2);
+    expect(menuOpen).toBe(false);
+
+    // Current production UI: the aria-hidden thumb is only visual.
+    // Keyboard input must target the accessible Power menu item.
+    powerMode = true;
+    sliderValue = 2;
+    triggerClicks = 0;
+    pressedKeys.length = 0;
+    picker.clearCache(fakePage);
+
+    const lowTarget = {
+      modelSlug: "chatgpt/gpt-6",
+      modelLabel: "GPT-6",
+      shortUiVersion: "6",
+      isAccountDefault: false,
+      thinkingEffort: "none" as const,
+    };
+
+    expect(await picker.ensureCapabilityDetailed(fakePage, lowTarget))
+      .toEqual({ modelSelected: true, effortAdjusted: true });
+    expect(sliderValue).toBe(0);
+    expect(triggerClicks).toBe(1);
+    expect(hiddenSliderClicks).toBe(0);
+    expect(pressedKeys.filter(key => key === "ArrowLeft")).toHaveLength(2);
+    expect(viewMode).toBe("simple");
+
+    // Reverse direction must also be verified.
+    picker.clearCache(fakePage);
+    pressedKeys.length = 0;
+    expect(await picker.ensureCapabilityDetailed(fakePage, {
+      ...lowTarget,
+      thinkingEffort: "high",
+    })).toEqual({ modelSelected: true, effortAdjusted: true });
+    expect(sliderValue).toBe(2);
+    expect(pressedKeys.filter(key => key === "ArrowRight")).toHaveLength(2);
+
+    // Missing postcondition: stop after one input, never repeat blindly.
+    picker.clearCache(fakePage);
+    powerIgnoresInput = true;
+    pressedKeys.length = 0;
+    const unchanged = await picker.ensureCapabilityDetailed(fakePage, lowTarget);
+    expect(unchanged.modelSelected).toBe(true);
+    expect(unchanged.effortAdjusted).toBe(false);
+    expect(sliderValue).toBe(2);
+    expect(pressedKeys.filter(key => key === "ArrowLeft")).toHaveLength(1);
+
+    // Disabled Power must not receive input or fall back to the hidden thumb.
+    picker.clearCache(fakePage);
+    powerEnabled = false;
+    powerIgnoresInput = false;
+    pressedKeys.length = 0;
+    const disabled = await picker.ensureCapabilityDetailed(fakePage, lowTarget);
+    expect(disabled.effortAdjusted).toBe(false);
+    expect(sliderValue).toBe(2);
+    expect(pressedKeys.filter(key => key.startsWith("Arrow"))).toHaveLength(0);
+    expect(hiddenSliderClicks).toBe(0);
   });
 
   test("ChatGptBrowserWorker bỏ qua chờ /c/{id} khi retain=false và chặn retained conversation mismatch", async () => {

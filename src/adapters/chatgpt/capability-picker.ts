@@ -415,7 +415,46 @@ export class ChatGptCapabilityPicker {
     // (không dựa vào việc thiếu nút "Reset to default", tránh nhận nhầm khi tài khoản/thread đang ở 5.6).
     const quickMatch = await menu
       .evaluate(
-        (menuEl, { toggleSel, expectedShort, expectedLabel }) => {
+        (menuEl, { toggleSel, radioSel, expectedShort, expectedLabel }) => {
+          // The new picker mounts both tracks. Its toggle displays the
+          // reasoning effort ("High"), not the selected model name.
+          // Read the explicit, unique checked radio before changing views.
+          // Opening the model track unnecessarily disables Power, and
+          // closing/reopening the menu can preserve that disabled view.
+          const checkedRadios = Array.from(
+            menuEl.querySelectorAll<HTMLElement>(radioSel),
+          ).filter((radio) => radio.getAttribute("aria-checked") === "true");
+          const powers = menuEl.querySelectorAll<HTMLElement>(
+            '[role="menuitem"][aria-label="Power"]',
+          );
+          if (checkedRadios.length === 1 && powers.length === 1) {
+            const power = powers[0];
+            const thumb = power.querySelector('[role="slider"][aria-hidden="true"]');
+            const radio = checkedRadios[0];
+            const checkedLabel = (radio.innerText || radio.textContent || "")
+              .replace(/\s+/g, " ")
+              .trim()
+              .toLowerCase();
+            const expected = expectedLabel.trim().toLowerCase();
+            const rect = power.getBoundingClientRect();
+            const hit = document.elementFromPoint(
+              rect.left + rect.width / 2,
+              rect.top + rect.height / 2,
+            );
+            if (
+              thumb &&
+              power.isConnected &&
+              rect.width > 0 &&
+              rect.height > 0 &&
+              !power.closest('[aria-hidden="true"], [aria-disabled="true"], [inert], :disabled') &&
+              hit && power.contains(hit) &&
+              expected &&
+              (checkedLabel === expected || checkedLabel.startsWith(`${expected} `))
+            ) {
+              return true;
+            }
+          }
+
           const toggle = menuEl.querySelector<HTMLElement>(toggleSel);
           if (!toggle) return false;
           const firstLine = (toggle.innerText || toggle.textContent || "")
@@ -435,6 +474,7 @@ export class ChatGptCapabilityPicker {
         },
         {
           toggleSel: CHATGPT_SELECTORS.modelViewToggle,
+          radioSel: CHATGPT_SELECTORS.modelRadioItem,
           expectedShort: target.shortUiVersion ?? "",
           expectedLabel: target.modelLabel,
         },
@@ -593,19 +633,116 @@ export class ChatGptCapabilityPicker {
     }
 
     const sliderRow = menu.locator(CHATGPT_SELECTORS.reasoningSliderItem).first();
-    if (!(await sliderRow.isVisible().catch(() => false)) && context.inRadioListView) {
+    const sliderThumb = menu.locator(CHATGPT_SELECTORS.reasoningSliderThumb).first();
+    const isSliderHidden = async (): Promise<boolean> =>
+      (await sliderThumb.isVisible().catch(() => false)) &&
+      (await sliderThumb.getAttribute("aria-hidden", { timeout: 1_000 }).catch(() => "true")) === "true";
+
+    // The current ChatGPT UI exposes an aria-hidden visual slider inside
+    // the accessible Power menu item. Live probing confirmed that ArrowLeft
+    // and ArrowRight work when Power itself owns keyboard focus.
+    const adjustPowerControl = async (): Promise<boolean | undefined> => {
+      if (!(await isSliderHidden())) return undefined;
+
+      const power = menu.locator('[role="menuitem"][aria-label="Power"]');
+      if (await power.count().catch(() => 0) !== 1) return undefined;
+
+      const isReady = (requireFocus: boolean) => power.evaluate(
+        (element, requireFocus) => {
+          if (!element.isConnected ||
+              element.getAttribute("role") !== "menuitem" ||
+              element.getAttribute("aria-label") !== "Power" ||
+              element.closest('[aria-hidden="true"], [aria-disabled="true"], [inert], :disabled') ||
+              !element.closest('[role="menu"][data-state="open"]') ||
+              !element.querySelector('[role="slider"]')) {
+            return false;
+          }
+          const rect = element.getBoundingClientRect();
+          const style = getComputedStyle(element);
+          if (rect.width <= 0 || rect.height <= 0 ||
+              style.visibility !== "visible" || style.display === "none") {
+            return false;
+          }
+          const x = rect.left + rect.width / 2;
+          const y = rect.top + rect.height / 2;
+          const hit = document.elementFromPoint(x, y);
+          return Boolean(hit && element.contains(hit)) &&
+            (!requireFocus || (document.hasFocus() && document.activeElement === element));
+        },
+        requireFocus,
+        { timeout: 1_000 },
+      ).catch(() => false);
+
+      if (!(await isReady(false))) return undefined;
+      if (!trigger) return false;
+
+      context.signal?.throwIfAborted();
+      await power.focus({ timeout: 1_500 });
+
+      for (let step = 0; step < 3; step += 1) {
+        context.signal?.throwIfAborted();
+        const actual = await this.readReasoningEffortAttr(trigger);
+        if (actual === targetEffort) return true;
+        if (actual !== "none" && actual !== "medium" && actual !== "high") {
+          return false;
+        }
+        if (!(await isReady(true))) return false;
+
+        const actualStep = EFFORT_TO_SLIDER_STEP[actual];
+        const targetStep = EFFORT_TO_SLIDER_STEP[targetEffort];
+        const direction = actualStep < targetStep ? 1 : -1;
+        context.signal?.throwIfAborted();
+        await page.keyboard.press(direction === 1 ? "ArrowRight" : "ArrowLeft");
+
+        // Verify the actual provider attribute after each input. Do not
+        // repeat a key when its result is missing, unexpected or ambiguous.
+        const expected = actualStep + direction;
+        let changed = false;
+        for (let poll = 0; poll < 4; poll += 1) {
+          context.signal?.throwIfAborted();
+          await this.waitBriefly(page, 100);
+          const updated = await this.readReasoningEffortAttr(trigger);
+          if (updated === actual) continue;
+          if (updated !== "none" && updated !== "medium" && updated !== "high") {
+            return false;
+          }
+          if (EFFORT_TO_SLIDER_STEP[updated] !== expected) return false;
+          changed = true;
+          break;
+        }
+        if (!changed) return false;
+      }
+      return (await this.readReasoningEffortAttr(trigger)) === targetEffort;
+    };
+
+    const initialPowerResult = await adjustPowerControl();
+    if (initialPowerResult !== undefined) return initialPowerResult;
+
+    // Legacy model list view may cover the slider. Reopen once, then
+    // inspect the active control again instead of assuming visibility.
+    if (
+      (context.inRadioListView && !(await sliderRow.isVisible().catch(() => false))) ||
+      await isSliderHidden()
+    ) {
       await this.closePickerMenuIfOpen(page);
       const reopenedTrigger = await this.findVisibleTrigger(page);
       if (reopenedTrigger) {
+        context.signal?.throwIfAborted();
         await this.openPicker(page, reopenedTrigger, 2_500, context.signal);
       }
     }
+
+    const reopenedPowerResult = await adjustPowerControl();
+    if (reopenedPowerResult !== undefined) return reopenedPowerResult;
+
+    // Never send keyboard or pointer input to the hidden visual slider.
+    if (await isSliderHidden()) return false;
 
     if (!(await sliderRow.isVisible().catch(() => false))) {
       return true;
     }
 
-    const sliderThumb = menu.locator(CHATGPT_SELECTORS.reasoningSliderThumb).first();
+    if (!(await sliderThumb.isVisible().catch(() => false))) return false;
     const bounds = await sliderThumb
       .evaluate((el) => ({
         min: Number(el.getAttribute("aria-valuemin") ?? "0"),
