@@ -2433,23 +2433,32 @@ test.each(["visible", "missing", "page closed"])("image attachment readiness che
       return true;
     },
   };
-  const composerForm = {
-    getByRole: (role: string, options: { name: string; exact: boolean }) => {
-      expect(role).toBe("group");
-      expect(options).toEqual({ name: "codex-input-image-1.png", exact: true });
-      return {
-        or() { return this; },
-        filter() { return this; },
-        waitFor: async (state: { state: string; timeout: number }) => {
-          expect(state).toMatchObject({ state: "visible", timeout: 60_000 });
-          calls.push(["fileTile", options.name]);
-          if (outcome === "missing") throw Object.assign(new Error("private file locator"), { name: "TimeoutError" });
-          if (outcome === "page closed") throw new Error("Target page has been closed");
-        },
-      };
+  const fileName = "codex-input-image-1.png";
+  const preview = {
+    and() { return this; },
+    or() { return this; },
+    filter() { return this; },
+    async waitFor(state: { state: string; timeout: number }) {
+      expect(state).toMatchObject({ state: "visible", timeout: 60_000 });
+      calls.push(["fileTile", fileName]);
+      if (outcome === "missing") throw Object.assign(new Error("private file locator"), { name: "TimeoutError" });
+      if (outcome === "page closed") throw new Error("Target page has been closed");
     },
+  };
+  function matchingPreview(name: RegExp) {
+    expect(fileName).toMatch(name);
+    expect("codex-input-image-1(20261124-215438).png").toMatch(name);
+    expect("codex-input-image-10.png").not.toMatch(name);
+    return preview;
+  }
+  const composerForm = {
+    getByRole: (role: string, options: { name: RegExp }) => {
+      expect(["group", "button"]).toContain(role);
+      return matchingPreview(options.name);
+    },
+    getByAltText: matchingPreview,
     locator: (selector: string) => {
-      if (selector.startsWith(".composer-attachment-surface") || selector.startsWith("[data-composer-attachments]")) return {};
+      if (selector.startsWith(".composer-attachment-surface") || selector.startsWith("[data-composer-attachments]") || selector.startsWith(":not([inert])")) return preview;
       if (selector === 'input[data-testid="upload-photos-input"], input[type="file"][multiple]:not([accept])') return input;
       expect(selector).toBe(CHATGPT_SEND_BUTTON_SELECTOR);
       return send;
