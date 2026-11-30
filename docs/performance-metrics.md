@@ -179,7 +179,7 @@ Phạm vi: GPT-6.2, reasoning low, cùng conversation, document capability cache
 | TypeScript typecheck | PASS |
 | B03 | PASS qua offline revalidation |
 | B04 | Live PASS |
-| B05 | Chưa nghiệm thu |
+| B05 | Live PASS, có một failed attempt được CLI retry thành công |
 | B01, B02B, B06 | Chưa nghiệm thu live bằng runner |
 
 #### B03 — Retained reuse
@@ -239,15 +239,95 @@ Report PASS: `output/performance/1796026582218-7d6bbba3/B04-557681e3-7b13-4909-b
 - B04 lần đầu invalid do seed có một failed browser turn, sau đó CLI retry thành công. Lỗi trace: `[chatgpt-worker] Composer trống trước khi bấm nút Send.` Prompt dài 13897 ký tự; chưa xác định được nguyên nhân gốc. Lần B04 thứ hai không tái diễn. Theo dõi riêng composer insertion reliability; không nới lỏng evaluator để bỏ qua failed turn.
 - Report B04 lần đầu: `output/performance/1796025722972-9043b3da/B04-ea603493-bbd6-406a-b401-8827ee2d310e.json`.
 
-#### Bước tiếp theo — B05
+#### B05 — Concurrent conversations
 
-Chạy hai wave concurrent với 2 và 4 conversation độc lập. Xác minh CLI completion, trace attribution, concurrency thực tế, slot/key wait, tab lifecycle, CPU/RAM và cleanup. Giữ nguyên scheduler policy và cache guard.
+Report: `output/performance/1796027454950-35c53d7a/B05-92465f72-b882-4063-b167-67b3ef44b6d9.json`.
 
-```powershell
-bun run scripts/performance-benchmark.ts --case B05 --codex-bin "PATH_TO_CODEX_EXE" --codex-home "PATH_TO_CODEX_RUNNER_HOME" --timeout-seconds 180
-```
+- valid=true; 6/6 CLI invocation exact reply; 7 matched browser turns, 6 completed, 1 failed attempt, 0 foreign turns.
+- Sáu thread và conversation độc lập; tất cả sử dụng profile default.
+- Không có execution/cleanup failure, slot wait hoặc key wait.
+- Failed trace `SPCo6dgCwNoF_GVU`: Model Switcher chưa sẵn sàng; model selection mất 5157.48 ms. Retry thành công trên tab mới.
 
-Chạy từ PowerShell độc lập, không sử dụng local bridge trong thời gian recording. Không cần restart runtime nếu chỉ cập nhật tài liệu.
+| Metric | Concurrency 2 | Concurrency 4 |
+| --- | ---: | ---: |
+| Wave duration (ms) | 49505 | 53077 |
+| Samples | 24 | 27 |
+| Samples đạt đủ concurrency | 16 | 17 |
+| CPU mean (%) | 10.20 | 14.23 |
+| CPU max (%) | 26.84 | 39.16 |
+| Peak working set (KiB) | 5319196 | 6472072 |
+| Peak renderer working set (KiB) | 4185140 | 5352076 |
+| Completed turns/minute | 2.42 | 4.52 |
+
+Throughput quan sát tăng khoảng 86.5%; wave concurrency 2 có retry nên không dùng kết quả này để suy ra scaling efficiency.
+
+Median/P95 acquire: 2871.18/5117.83 ms; median/P95 total: 34034.66/42557.06 ms. Median model selection: 4048.41 ms; median extraction: 3191.51 ms.
+
+Sáu completed turns đều cold cache miss; năm arm thành công nhưng không có commit thành công. Peak retained/warm tabs là 8/6; recording bắt đầu với bốn retained tabs tồn tại sẵn. Không suy ra memory riêng của từng tab.
+
+#### Multi-profile — Plus và Free
+
+Recording `fb39b89f-c7b7-4678-839b-7f90df684eda`, tên `MP-isolation-54d0155e`.
+
+Kiểm thử raw `/v2/responses` với header `x-gateway-profile-id`, pin profile `default` (Plus) và `p2` (Free).
+
+| Metric (ms) | Plus cold | Plus retained | Free cold | Free retained |
+| --- | ---: | ---: | ---: | ---: |
+| Acquire | 1473.64 | 3.73 | 1570.54 | 3.83 |
+| Model selection | 4362.88 | 2174.94 | 577.94 | 17.66 |
+| Provider preparation | 6323.03 | 2198.87 | 2043.00 | 31.79 |
+| Prompt insertion | 353.04 | 169.51 | 592.24 | 161.67 |
+| Prompt submission | 1911.89 | 9372.27 | 1184.01 | 5459.07 |
+| Response extraction | 3418.68 | 3266.88 | 3420.46 | 3254.96 |
+| Total | 26902.52 | 18152.59 | 14347.91 | 13132.19 |
+
+- 4/4 workload turns hoàn thành, marker alphanumeric chính xác, đúng profile và conversation.
+- Hai retained resume chạy chồng thời gian 13154 ms; không slot/key wait.
+- Active profile vẫn là p2, không tự chuyển active profile.
+- Plus cold cache arm=true, commit=false; retained miss nhưng commit=true. Free dùng Think Toggle, không arm document capability cache.
+- Live probe bật/tắt Think thành công và từ chối model không được hỗ trợ.
+- Lần thử trước có marker chứa underscore được Markdown escape. Không sửa raw response để ép exact match.
+- Recording có controller traffic; loại khỏi workload theo trace attribution.
+- Chưa kiểm chứng same conversation key giữa hai profile, header trên Codex CLI `/v1/responses`, hoặc resource benchmark multi-profile có baseline tương đương.
+
+#### Phase 4 — Reliability hardening
+
+| Hạng mục | Trạng thái |
+| --- | --- |
+| Free/Plus capability readiness và postcondition | Live PASS 9/9, raw API isolation PASS 4/4 |
+| Composer insertion verification | Phase 4.1 smoke PASS, chờ regression live mở rộng |
+| Single-attempt Send và generation confirmation | Phase 4.1 smoke PASS, chờ concurrency |
+| Cold cache commit root cause | Chưa xác định |
+| Cold allocation/extraction optimization | Hoãn đến khi có bằng chứng bottleneck |
+
+Chi tiết: [Troubleshooting 126](troubleshooting/126-chatgpt-composer-insertion-and-submit-verification.md), [Troubleshooting 127](troubleshooting/127-chatgpt-free-plus-capability-verification.md).
+
+Không thay đổi scheduler, quota policy, profile routing, raw Markdown response hoặc document cache guard. Không coi offline regression PASS là nghiệm thu live.
+
+**Kết quả Phase 4.1 ngày 2026-11-30:**
+
+- Offline Phase 4: 99 regression tests PASS, 4 architecture tests PASS, typecheck và runtime bundle build PASS.
+- Offline bản sửa Phase 4.1: 16 browser worker tests PASS, 122 assertions, typecheck PASS.
+- Live sau restart: bốn browser attempts nhận được phản hồi, không tái diễn submit timeout.
+- Invocation đầu tiên FAIL do model không tuân thủ transport wrapper trong cả ba attempt.
+- Invocation thứ hai PASS, prompt 13.915 ký tự, trace `4sWtTQSmJQp-DcjF`, duration 109.523 ms, không retry.
+- Gateway health OK, active HTTP/browser turns 0/0, không có recording đang chạy.
+- Chưa xác nhận cải thiện latency hoặc độ ổn định dưới tải đồng thời.
+- Benchmark runner hiện dùng prompt yêu cầu trả lời đúng một từ. Cần theo dõi khả năng xung đột với transport protocol; không nới lỏng strict parser hoặc thay đổi workload baseline một cách âm thầm.
+
+**Live capability regression — 2026-11-30:**
+
+- Plus: GPT-6.2 Instant/Medium/High, chuyển GPT-6 và chuyển lại GPT-6.2: 5/5 PASS.
+- Free: Think OFF/ON/OFF và từ chối GPT-6 không khả dụng: 4/4 PASS.
+- Cold readiness: Plus 3387 ms, Free 2020 ms, bao gồm capability selection.
+- Raw API: 4/4 HTTP 200, exact marker, cùng logical conversation key nhưng conversation ID riêng biệt theo profile.
+- Resume giữ đúng conversation ID; HTTP client overlap 4923 ms.
+- Active profile default không thay đổi; gateway health OK, active turns 0/0.
+- Không có trace header trong raw API report; chưa xác minh browser-level overlap, retained tab reuse và cache hit.
+- Evidence: `output/phase41-capability-1796033771576.jsonl`, `output/phase41-capability-e2e-1796033862765.jsonl`.
+- Chi tiết tại [Troubleshooting 127](troubleshooting/127-chatgpt-free-plus-capability-verification.md).
+
+Tiếp theo: kiểm thử attachment, chạy lại B03, B04, B05; bổ sung B01, B02B và B06 còn thiếu. Chạy benchmark từ PowerShell độc lập, tránh controller traffic trong recording.
 
 ### Kiểm thử Performance CLI
 
@@ -373,7 +453,7 @@ Kết quả ngày 2026-11-30 trên Windows:
 | Full launcher suite trước khi thêm performance tests | 297 PASS, 1 FAIL, 3 SKIP |
 | Full core suite trước khi thêm context tests | 692 PASS, 3 FAIL |
 | Live UI E2E | Chưa chạy |
-| Baseline workload thực tế | B03 offline revalidation PASS, B04 live PASS; các case còn lại chưa nghiệm thu |
+| Baseline workload thực tế | B03 offline revalidation PASS, B04 live PASS, B05 live PASS có retry; B01/B02B/B06 chưa nghiệm thu |
 
 Các lỗi full suite liên quan các test tạo symbolic link trong môi trường Windows hiện tại. Hai test core integration và một launcher test báo trực tiếp `EPERM`; test Skills Bridge thất bại tại nhóm kiểm tra symlink loop. Không sửa hoặc bỏ qua các regression tests để tạo kết quả PASS giả.
 

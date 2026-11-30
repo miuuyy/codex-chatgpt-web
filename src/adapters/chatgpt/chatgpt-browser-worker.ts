@@ -266,7 +266,7 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
       page,
       target,
       {
-        readyTimeoutMs: 5_000,
+        readyTimeoutMs: 10_000,
         signal: options.signal,
         ...(options.conversationKey && options.retain !== false
           ? {
@@ -323,33 +323,11 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
       );
     }
 
-    // Không click chuột vào composer vì BelowComposer có thể chặn pointer events.
-    // Locator.focus() không cần hit-test tọa độ và đủ để chuyển focus sang ProseMirror.
-    await composerLocator.focus({ timeout: 2_000 }).catch(() => {});
-
-    // Xóa nội dung cũ trong ProseMirror nội bộ trang thay vì bringToFront + Meta+a/Backspace
-    // để tránh cướp focus của các tab khác đang chạy song song.
-    await page
-      .evaluate((selector) => {
-        const candidates = Array.from(
-          document.querySelectorAll<HTMLElement>(selector),
-        );
-        const editor =
-          candidates.find((el) => {
-            const rect = el.getBoundingClientRect();
-            return rect.width > 0 && rect.height > 0;
-          }) ?? candidates[0];
-        if (!editor) return;
-        editor.focus();
-        const selection = window.getSelection();
-        const range = document.createRange();
-        range.selectNodeContents(editor);
-        selection?.removeAllRanges();
-        selection?.addRange(range);
-        document.execCommand("delete", false, undefined);
-      }, CHATGPT_SELECTORS.composer)
-      .catch(() => {});
-    await page.waitForTimeout(60);
+    // Focus without a pointer click; never resolve a different editor via document.querySelector.
+    options.signal?.throwIfAborted();
+    await composerLocator.focus({ timeout: 2_000 });
+    const normalize = (text: string): string => text.replace(/\s/g, "");
+    const expected = normalize(promptText);
 
     // Dùng execCommand("insertText") cho prompt dài để tránh Playwright .fill() chờ stability gây chậm/timeout
     // trên ProseMirror, và tuyệt đối không dùng paste event tránh ChatGPT tạo file "Pasted text.txt".
@@ -363,28 +341,31 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
       }
     }
 
-    const actualLength = fillSuccess
-      ? ((await composerLocator.textContent({ timeout: 2_000 }).catch(() => "")) ?? "").trim().length
-      : 0;
-    if (!fillSuccess || actualLength < promptText.trim().length * 0.8) {
-      await page.evaluate(
-        ({ selector, text }) => {
-          const candidates = Array.from(
-            document.querySelectorAll<HTMLElement>(selector),
-          );
-          const editor =
-            candidates.find((el) => {
-              const rect = el.getBoundingClientRect();
-              return rect.width > 0 && rect.height > 0;
-            }) ?? candidates[0];
-          if (!editor) return;
+    const actual = fillSuccess
+      ? await composerLocator.textContent({ timeout: 2_000 }).catch(() => null)
+      : null;
+    if (!fillSuccess || actual === null || normalize(actual) !== expected) {
+      options.signal?.throwIfAborted();
+      await composerLocator.evaluate(
+        (element, text) => {
+          const editor = element as HTMLElement;
+          if (!editor.isConnected || !editor.isContentEditable) {
+            throw new Error("Composer is detached or not editable");
+          }
           editor.focus();
+          if (document.activeElement !== editor) {
+            throw new Error("Composer focus could not be verified");
+          }
           const selection = window.getSelection();
+          if (!selection) throw new Error("Composer selection unavailable");
           const range = document.createRange();
           range.selectNodeContents(editor);
-          selection?.removeAllRanges();
-          selection?.addRange(range);
+          selection.removeAllRanges();
+          selection.addRange(range);
           document.execCommand("delete", false, undefined);
+          if (!editor.isConnected || document.activeElement !== editor) {
+            throw new Error("Composer changed during replacement");
+          }
           document.execCommand("insertText", false, text);
           editor.dispatchEvent(
             new InputEvent("input", {
@@ -396,48 +377,41 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
           editor.dispatchEvent(new Event("input", { bubbles: true }));
           editor.dispatchEvent(new Event("change", { bubbles: true }));
         },
-        { selector: CHATGPT_SELECTORS.composer, text: promptText },
+        promptText,
+        { timeout: 3_000 },
       );
       await page.waitForTimeout(250);
     }
 
-    const sendLocator = await this.findVisibleLocator(
-      page,
-      CHATGPT_SELECTORS.sendButton,
-    );
-    const isSendEnabled = sendLocator
-      ? await sendLocator.isEnabled({ timeout: 500 }).catch(() => false)
-      : false;
-    if (!isSendEnabled) {
-      await composerLocator.focus({ timeout: 1_500 }).catch(() => {});
-      await page.keyboard.press("Space").catch(() => {});
-      await page.keyboard.press("Backspace").catch(() => {});
-      await page.waitForTimeout(180);
+    // A successful DOM operation alone is not proof that ProseMirror retained the prompt.
+    // Allow transient hydration/remount, but do not mutate the draft again.
+    for (let poll = 0; poll < 5; poll += 1) {
+      options.signal?.throwIfAborted();
+      const current = await this.findVisibleLocator(page, CHATGPT_SELECTORS.composer);
+      const text = current
+        ? await current.textContent({ timeout: 500 }).catch(() => null)
+        : null;
+      if (text !== null && normalize(text) === expected && expected.length > 0) return;
+      await page.waitForTimeout(150);
     }
+    throw new Error(`[chatgpt-worker] Không xác minh được nội dung composer sau khi chèn prompt (expectedLength=${promptText.length}).`);
   }
 
   protected override async submitPrompt(
     page: Page,
     options: ChatGptBrowserRunOptions,
   ): Promise<void> {
-    const composerLocator = await this.findVisibleLocator(
-      page,
-      CHATGPT_SELECTORS.composer,
-    );
-    if (!composerLocator) {
-      throw new Error(
-        "[chatgpt-worker] Không tìm thấy composer đang hiển thị để gửi prompt.",
-      );
-    }
-
     const tracker = this.networkTrackers.get(page);
     if (tracker) {
       tracker.seenGenerationRequest = false;
     }
 
     const submitDeadline = Date.now() + 15_000;
-    let attempt = 0;
-    let clickedAtLeastOnce = false;
+    const expectedPrompt = options.prompt.replace(/\s/g, "");
+    let clickAttempted = false;
+    let trialFailures = 0;
+    let clickOutcome = "not-attempted";
+    let lastComposerLength: number | null = null;
 
     while (Date.now() < submitDeadline) {
       if (options.signal?.aborted) {
@@ -446,32 +420,36 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
           "AbortError",
         );
       }
-      attempt += 1;
-
       const stopVisible = await this.findVisibleLocator(
         page,
         CHATGPT_SELECTORS.stopButton,
       );
-      const composerText = (
-        (await composerLocator.textContent({ timeout: 1_500 }).catch(() => "")) ?? ""
-      ).trim();
-
       if (
-        Boolean(stopVisible) ||
-        (clickedAtLeastOnce &&
-          (this.hasInFlightGeneration(page) ||
-            Boolean(tracker?.seenGenerationRequest) ||
-            composerText.length === 0))
+        clickAttempted &&
+        (Boolean(stopVisible) ||
+          this.hasInFlightGeneration(page) ||
+          Boolean(tracker?.seenGenerationRequest))
       ) {
         return;
       }
 
-      if (!clickedAtLeastOnce && composerText.length === 0) {
-        throw new Error(
-          "[chatgpt-worker] Composer trống trước khi bấm nút Send.",
-        );
+      // Once click dispatch is attempted, only observe. A timeout may occur
+      // after the browser already received the click.
+      if (stopVisible || this.hasInFlightGeneration(page) || tracker?.seenGenerationRequest) {
+        await page.waitForTimeout(150);
+        continue;
       }
 
+      const composerLocator = await this.findVisibleLocator(page, CHATGPT_SELECTORS.composer);
+      const composerText = composerLocator
+        ? await composerLocator.textContent({ timeout: 500 }).catch(() => null)
+        : null;
+      lastComposerLength = composerText === null ? null : composerText.trim().length;
+      if (clickAttempted || !composerText || !expectedPrompt ||
+          composerText.replace(/\s/g, "") !== expectedPrompt) {
+        await page.waitForTimeout(150);
+        continue;
+      }
       const sendLocator = await this.findVisibleLocator(
         page,
         CHATGPT_SELECTORS.sendButton,
@@ -481,24 +459,55 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
         : false;
 
       if (sendLocator && canClickSend) {
-        const clickOk = await sendLocator
-          .click({ timeout: 1_500 })
-          .then(() => true)
-          .catch(() => false);
-        if (clickOk) {
-          clickedAtLeastOnce = true;
+        options.signal?.throwIfAborted();
+        // Trial performs actionability checks without dispatching a click.
+        // Only this pre-dispatch stage may be retried safely.
+        try {
+          await sendLocator.click({
+            trial: true,
+            timeout: Math.max(1, Math.min(2_000, submitDeadline - Date.now())),
+          });
+        } catch {
+          trialFailures += 1;
+          options.signal?.throwIfAborted();
+          await page.waitForTimeout(150);
+          continue;
         }
-      } else if (attempt >= 2 && attempt % 2 === 0) {
-        await composerLocator.focus().catch(() => {});
-        await page.keyboard.press("Space").catch(() => {});
-        await page.keyboard.press("Backspace").catch(() => {});
+
+        options.signal?.throwIfAborted();
+        if (Date.now() >= submitDeadline) break;
+        const currentComposer = await this.findVisibleLocator(page, CHATGPT_SELECTORS.composer);
+        const currentText = currentComposer
+          ? await currentComposer.textContent({ timeout: 500 }).catch(() => null)
+          : null;
+        if (currentText === null || currentText.replace(/\s/g, "") !== expectedPrompt ||
+            await this.findVisibleLocator(page, CHATGPT_SELECTORS.stopButton) ||
+            this.hasInFlightGeneration(page) || tracker?.seenGenerationRequest) {
+          await page.waitForTimeout(150);
+          continue;
+        }
+
+        options.signal?.throwIfAborted();
+        if (Date.now() >= submitDeadline) break;
+        clickAttempted = true;
+        try {
+          await sendLocator.click({
+            timeout: Math.max(1, Math.min(4_000, submitDeadline - Date.now())),
+          });
+          clickOutcome = "acknowledged";
+        } catch (error) {
+          clickOutcome = error instanceof Error && error.name === "TimeoutError"
+            ? "timeout"
+            : "error";
+          options.signal?.throwIfAborted();
+        }
       }
 
-      await page.waitForTimeout(350);
+      await page.waitForTimeout(150);
     }
 
     throw new Error(
-      "[chatgpt-worker] Không thể xác nhận prompt đã được gửi trong 15 giây.",
+      `[chatgpt-worker] Không thể xác nhận prompt đã được gửi trong 15 giây (clickAttempted=${clickAttempted}, clickOutcome=${clickOutcome}, trialFailures=${trialFailures}, composerLength=${lastComposerLength ?? "unreadable"}).`,
     );
   }
 

@@ -20,7 +20,7 @@ const EFFORT_TO_SLIDER_STEP: Record<ChatGptThinkingEffort, number> = {
   high: 2,
 };
 
-const DEFAULT_SELECTOR_READY_TIMEOUT_MS = 5_000;
+const DEFAULT_SELECTOR_READY_TIMEOUT_MS = 10_000;
 const SELECTOR_READY_POLL_MS = 150;
 const MAX_INSTANT_MOCK_POLLS = 5;
 
@@ -38,7 +38,6 @@ export interface ChatGptCapabilityEnsureOptions {
 
 interface CachedCapabilityState {
   readonly key: string;
-  readonly hasEffortAttr: boolean;
 }
 
 /**
@@ -89,6 +88,13 @@ export class ChatGptCapabilityPicker {
         scope ? "picker-unavailable" : "unmanaged",
       );
       if (scope) await this.invalidateDocumentCache(page);
+      if (readiness.kind !== "think-only") {
+        return {
+          modelSelected: false,
+          effortAdjusted: false,
+          reason: "Không xác minh được Model Switcher hoặc Think Toggle của ChatGPT.",
+        };
+      }
       if (!target.isAccountDefault) {
         return {
           modelSelected: false,
@@ -96,7 +102,9 @@ export class ChatGptCapabilityPicker {
           reason: `Tài khoản ChatGPT hiện tại không hiển thị Model Switcher để chuyển sang '${target.modelLabel}'.`,
         };
       }
-      const effortAdjusted = await this.ensureFreeThinkToggle(page, target.thinkingEffort);
+      const effortAdjusted = await this.ensureFreeThinkToggle(page, target.thinkingEffort, options?.signal);
+      // Think-only verifies the account-default route and binary thinking state.
+      // It does not verify the backend model version or individual medium/high levels.
       return { modelSelected: true, effortAdjusted };
     }
 
@@ -148,9 +156,7 @@ export class ChatGptCapabilityPicker {
       !scope &&
       cached &&
       cached.key === cacheKey &&
-      (cached.hasEffortAttr
-        ? currentEffortAttr === target.thinkingEffort
-        : !currentEffortAttr)
+      currentEffortAttr === target.thinkingEffort
     ) {
       return { modelSelected: true, effortAdjusted: true };
     }
@@ -180,10 +186,9 @@ export class ChatGptCapabilityPicker {
             const armed = await this.documentCache.arm(page, scope, cacheKey, latestEffortAttr);
             metrics?.setCapabilityCacheArmed(armed);
           }
-        } else {
+        } else if (latestEffortAttr === target.thinkingEffort) {
           this.appliedByPage.set(page, {
             key: cacheKey,
-            hasEffortAttr: Boolean(latestEffortAttr),
           });
         }
       }
@@ -198,7 +203,7 @@ export class ChatGptCapabilityPicker {
       if (options?.signal?.aborted) {
         throw new DOMException("ChatGPT capability selection aborted", "AbortError");
       }
-      if (!(await this.findVisibleTrigger(page))) {
+      if (!(await this.findVisibleTrigger(page)) && await this.hasVisibleThinkToggle(page)) {
         if (!target.isAccountDefault) {
           return {
             modelSelected: false,
@@ -206,7 +211,7 @@ export class ChatGptCapabilityPicker {
             reason: `Không thể mở Model Switcher để chuyển sang '${target.modelLabel}'.`,
           };
         }
-        const effortAdjusted = await this.ensureFreeThinkToggle(page, target.thinkingEffort);
+        const effortAdjusted = await this.ensureFreeThinkToggle(page, target.thinkingEffort, options?.signal);
         return { modelSelected: true, effortAdjusted };
       }
       const message = error instanceof Error ? error.message : String(error);
@@ -328,16 +333,24 @@ export class ChatGptCapabilityPicker {
     return undefined;
   }
 
-  private async hasVisibleThinkToggle(page: Page): Promise<boolean> {
+  private async findReadyThinkToggle(page: Page): Promise<ReturnType<Page["locator"]> | undefined> {
     const buttons = page.locator(CHATGPT_SELECTORS.thinkToggleButton);
-    if (typeof buttons.count !== "function") return false;
+    if (typeof buttons.count !== "function") return undefined;
     const count = await buttons.count().catch(() => 0);
+    let visible: ReturnType<Page["locator"]> | undefined;
     for (let index = 0; index < count; index += 1) {
-      if (await buttons.nth(index).isVisible().catch(() => false)) {
-        return true;
-      }
+      const candidate = buttons.nth(index);
+      if (!(await candidate.isVisible().catch(() => false))) continue;
+      if (visible) return undefined;
+      visible = candidate;
     }
-    return false;
+    if (!visible || await this.isLocatorDisabled(visible)) return undefined;
+    const pressed = await visible.getAttribute("aria-pressed", { timeout: 1_000 }).catch(() => null);
+    return pressed === "true" || pressed === "false" ? visible : undefined;
+  }
+
+  private async hasVisibleThinkToggle(page: Page): Promise<boolean> {
+    return Boolean(await this.findReadyThinkToggle(page));
   }
 
   private async waitForSelectorReady(
@@ -486,17 +499,25 @@ export class ChatGptCapabilityPicker {
     }
 
     const viewToggle = menu.locator(CHATGPT_SELECTORS.modelViewToggle).first();
-    if (!(await viewToggle.isVisible().catch(() => false))) {
+    const radios = menu.locator(CHATGPT_SELECTORS.modelRadioItem);
+    let visibleRadio = false;
+    const initialRadioCount = await radios.count().catch(() => 0);
+    for (let index = 0; index < initialRadioCount; index += 1) {
+      if (await radios.nth(index).isVisible().catch(() => false)) {
+        visibleRadio = true;
+        break;
+      }
+    }
+    if (await viewToggle.isVisible().catch(() => false)) {
+      await viewToggle.click({ timeout: 2_500 });
+      await this.waitBriefly(page, 180);
+    } else if (!visibleRadio) {
       return {
         selected: false,
         reason: `Không tìm thấy danh sách chuyển model trong menu ChatGPT để chọn '${target.modelLabel}'.`,
       };
     }
 
-    await viewToggle.click({ timeout: 2_500 });
-    await this.waitBriefly(page, 180);
-
-    const radios = menu.locator(CHATGPT_SELECTORS.modelRadioItem);
     await radios.first().waitFor({ state: "visible", timeout: 2_500 }).catch(() => {});
 
     const normalizedTarget = target.modelLabel.trim().toLowerCase();
@@ -514,20 +535,6 @@ export class ChatGptCapabilityPicker {
           .toLowerCase();
         if (!label) continue;
         if (label === normalizedTarget || label.startsWith(`${normalizedTarget} `)) {
-          return {
-            matchedIndex: index,
-            alreadyChecked: (await radio.getAttribute("aria-checked").catch(() => "")) === "true",
-            targetRadio: radio,
-          };
-        }
-      }
-      for (let index = 0; index < count; index += 1) {
-        const radio = radios.nth(index);
-        const label = ((await radio.innerText().catch(() => "")) || "")
-          .replace(/\s+/g, " ")
-          .trim()
-          .toLowerCase();
-        if (label.includes(normalizedTarget)) {
           return {
             matchedIndex: index,
             alreadyChecked: (await radio.getAttribute("aria-checked").catch(() => "")) === "true",
@@ -556,7 +563,7 @@ export class ChatGptCapabilityPicker {
             .replace(/\s+/g, " ")
             .trim()
             .toLowerCase();
-          if (label === normalizedTarget || label.startsWith(`${normalizedTarget} `) || label.includes(normalizedTarget)) {
+          if (label === normalizedTarget || label.startsWith(`${normalizedTarget} `)) {
             matched = {
               matchedIndex: index,
               alreadyChecked: (await radio.getAttribute("aria-checked").catch(() => "")) === "true",
@@ -604,9 +611,57 @@ export class ChatGptCapabilityPicker {
     }
 
     await targetRadio.click({ timeout: 2_500 });
-    await this.waitBriefly(page, 220);
+    // Verify selection after the click instead of assuming it succeeded.
+    for (let poll = 0; poll < 5; poll += 1) {
+      await this.waitBriefly(page, 100);
+      if (!(await menu.isVisible().catch(() => false))) break;
+      const actualLabel = ((await targetRadio.innerText({ timeout: 500 }).catch(() => "")) || "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .toLowerCase();
+      const checked = await targetRadio.getAttribute("aria-checked", { timeout: 500 }).catch(() => null);
+      if (checked === "true" &&
+          (actualLabel === normalizedTarget || actualLabel.startsWith(`${normalizedTarget} `))) {
+        return {
+          selected: true,
+          switchedModel: true,
+          inRadioListView: false,
+          verifiedModel: true,
+        };
+      }
+    }
 
-    return { selected: true, switchedModel: true, inRadioListView: false };
+    const actualTrigger = await this.findVisibleTrigger(page);
+    if (actualTrigger && !(await this.isLocatorDisabled(actualTrigger))) {
+      const activeMenu = page.locator(CHATGPT_SELECTORS.openPickerMenu).last();
+      if (!(await activeMenu.isVisible().catch(() => false))) {
+        await this.openPicker(page, actualTrigger, 2_000);
+      }
+      const verified = await activeMenu.evaluate(
+        (element, { selector, expected }) => {
+          const checked = Array.from(element.querySelectorAll<HTMLElement>(selector))
+            .filter(radio => radio.getAttribute("aria-checked") === "true");
+          if (checked.length !== 1) return false;
+          const label = (checked[0].innerText || checked[0].textContent || "")
+            .replace(/\s+/g, " ").trim().toLowerCase();
+          return label === expected || label.startsWith(`${expected} `);
+        },
+        { selector: CHATGPT_SELECTORS.modelRadioItem, expected: normalizedTarget },
+        { timeout: 1_000 },
+      ).catch(() => false);
+      if (verified) {
+        return {
+          selected: true,
+          switchedModel: true,
+          inRadioListView: false,
+          verifiedModel: true,
+        };
+      }
+    }
+    return {
+      selected: false,
+      reason: `Không xác minh được model '${target.modelLabel}' sau khi chuyển model.`,
+    };
   }
 
   private async ensureThinkingEffort(
@@ -739,44 +794,57 @@ export class ChatGptCapabilityPicker {
     if (await isSliderHidden()) return false;
 
     if (!(await sliderRow.isVisible().catch(() => false))) {
-      return true;
+      const actualTrigger = await this.findVisibleTrigger(page);
+      return Boolean(actualTrigger && await this.readReasoningEffortAttr(actualTrigger) === targetEffort);
     }
 
     if (!(await sliderThumb.isVisible().catch(() => false))) return false;
     const bounds = await sliderThumb
       .evaluate((el) => ({
-        min: Number(el.getAttribute("aria-valuemin") ?? "0"),
-        max: Number(el.getAttribute("aria-valuemax") ?? "2"),
-        now: Number(el.getAttribute("aria-valuenow") ?? "1"),
+        min: Number(el.getAttribute("aria-valuemin") ?? Number.NaN),
+        max: Number(el.getAttribute("aria-valuemax") ?? Number.NaN),
+        now: Number(el.getAttribute("aria-valuenow") ?? Number.NaN),
       }))
-      .catch(() => ({ min: 0, max: 2, now: 1 }));
+      .catch(() => null);
 
-    const desiredRaw = EFFORT_TO_SLIDER_STEP[targetEffort] ?? 1;
-    const clampedTarget = Math.max(
-      bounds.min,
-      Math.min(bounds.max, desiredRaw),
-    );
-    if (bounds.now === clampedTarget) {
-      return true;
+    const desired = EFFORT_TO_SLIDER_STEP[targetEffort];
+    if (!bounds ||
+        ![bounds.min, bounds.max, bounds.now].every(Number.isInteger) ||
+        bounds.min !== 0 || bounds.max !== 2 ||
+        bounds.now < bounds.min || bounds.now > bounds.max) {
+      return false;
     }
+    const verifyEffort = async (): Promise<boolean> => {
+      const actualTrigger = await this.findVisibleTrigger(page);
+      const attr = actualTrigger ? await this.readReasoningEffortAttr(actualTrigger) : "";
+      return !attr || attr === targetEffort;
+    };
+    if (bounds.now === desired) return await verifyEffort();
 
-    await sliderRow.click({ timeout: 2_000 }).catch(() => {});
-    for (let step = 0; step < 5; step += 1) {
-      const nowValue = await sliderThumb
-        .getAttribute("aria-valuenow")
-        .then((val) => Number(val))
+    context.signal?.throwIfAborted();
+    if (await this.isLocatorDisabled(sliderThumb)) return false;
+    const clicked = await sliderRow.click({ timeout: 2_000 })
+      .then(() => true).catch(() => false);
+    if (!clicked) return false;
+    const readSliderValue = async (): Promise<number> =>
+      sliderThumb.getAttribute("aria-valuenow", { timeout: 500 })
+        .then(value => value === null || value.trim() === "" ? Number.NaN : Number(value))
         .catch(() => Number.NaN);
-      if (nowValue === clampedTarget) {
-        return true;
-      }
-      if (!Number.isFinite(nowValue)) break;
-      const key = nowValue < clampedTarget ? "ArrowRight" : "ArrowLeft";
+
+    for (let step = 0; step < 5; step += 1) {
+      context.signal?.throwIfAborted();
+      const nowValue = await readSliderValue();
+      if (nowValue === desired) return await verifyEffort();
+      if (!Number.isInteger(nowValue) || nowValue < bounds.min || nowValue > bounds.max) return false;
+      if (await isSliderHidden()) return false;
+      const key = nowValue < desired ? "ArrowRight" : "ArrowLeft";
       await page.keyboard.press(key);
       await this.waitBriefly(page, 90);
+      const expected = nowValue + (key === "ArrowRight" ? 1 : -1);
+      if (await readSliderValue() !== expected) return false;
     }
 
-    const updatedAttr = trigger ? await this.readReasoningEffortAttr(trigger) : "";
-    return updatedAttr === targetEffort;
+    return await readSliderValue() === desired && await verifyEffort();
   }
 
   private async closePickerMenuIfOpen(page: Page): Promise<void> {
@@ -790,36 +858,27 @@ export class ChatGptCapabilityPicker {
   private async ensureFreeThinkToggle(
     page: Page,
     targetEffort: ChatGptThinkingEffort,
+    signal?: AbortSignal,
   ): Promise<boolean> {
-    const buttons = page.locator(CHATGPT_SELECTORS.thinkToggleButton);
-    const count = await buttons.count().catch(() => 0);
-    for (let index = 0; index < count; index += 1) {
-      const btn = buttons.nth(index);
-      const visible = await btn.isVisible().catch(() => false);
-      if (!visible) continue;
-
-      const currentPressed = (
-        (await btn.getAttribute("aria-pressed").catch(() => "")) || ""
-      )
-        .trim()
-        .toLowerCase();
-      const desiredPressed = targetEffort === "none" ? "false" : "true";
-      if (currentPressed === desiredPressed) {
-        return true;
-      }
-
-      if (await this.isLocatorDisabled(btn)) {
-        return false;
-      }
-
-      await btn.click({ timeout: 2_000 }).catch(() => {});
-      await this.waitBriefly(page, 150);
-      const updatedPressed = (
-        (await btn.getAttribute("aria-pressed").catch(() => "")) || ""
-      )
-        .trim()
-        .toLowerCase();
-      return updatedPressed === desiredPressed;
+    signal?.throwIfAborted();
+    if (await this.findVisibleTrigger(page)) return false;
+    const btn = await this.findReadyThinkToggle(page);
+    if (!btn) return false;
+    const currentPressed = await btn.getAttribute("aria-pressed", { timeout: 1_000 }).catch(() => null);
+    if (currentPressed !== "true" && currentPressed !== "false") return false;
+    const desiredPressed = targetEffort === "none" ? "false" : "true";
+    if (currentPressed === desiredPressed) return true;
+    signal?.throwIfAborted();
+    await btn.click({ timeout: 2_000 }).catch(() => {});
+    // A timed-out click may already have reached the page. Observe only.
+    for (let poll = 0; poll < 5; poll += 1) {
+      signal?.throwIfAborted();
+      await this.waitBriefly(page, 100);
+      if (await this.findVisibleTrigger(page)) return false;
+      const current = await this.findReadyThinkToggle(page);
+      if (!current) continue;
+      const updatedPressed = await current.getAttribute("aria-pressed", { timeout: 1_000 }).catch(() => null);
+      if (updatedPressed === desiredPressed) return true;
     }
     return false;
   }

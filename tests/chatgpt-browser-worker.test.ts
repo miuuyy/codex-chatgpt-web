@@ -590,6 +590,74 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
     expect(thinkPressed).toBe("true");
   });
 
+  test("ChatGptCapabilityPicker không suy diễn account-default khi capability chưa xác minh", async () => {
+    const target = {
+      modelSlug: "chatgpt/gpt-6.2",
+      modelLabel: "GPT-6.2",
+      isAccountDefault: true,
+      thinkingEffort: "none" as const,
+    };
+    for (const scenario of ["missing", "ambiguous", "disabled", "invalid-state"]) {
+      let clicks = 0;
+      const page = {
+        async waitForTimeout() {},
+        locator(selector: string) {
+          if (selector.includes("aria-pressed")) {
+            return {
+              count: async () => scenario === "missing" ? 0 : scenario === "ambiguous" ? 2 : 1,
+              nth: () => ({
+                isVisible: async () => true,
+                isDisabled: async () => scenario === "disabled",
+                getAttribute: async (name: string) =>
+                  name === "aria-pressed" && scenario !== "invalid-state" ? "false" : null,
+                click: async () => { clicks += 1; },
+              }),
+            };
+          }
+          return { first: () => ({ isVisible: async () => false }) };
+        },
+      } as unknown as Page;
+      const result = await new ChatGptCapabilityPicker().ensureCapabilityDetailed(page, target, {
+        readyTimeoutMs: 0,
+      });
+      expect(result.modelSelected).toBe(false);
+      expect(result.effortAdjusted).toBe(false);
+      expect(clicks).toBe(0);
+    }
+  });
+
+  test("ChatGptCapabilityPicker không click Think lần hai khi postcondition chưa đạt", async () => {
+    let clicks = 0;
+    const page = {
+      async waitForTimeout() {},
+      locator(selector: string) {
+        if (selector.includes("aria-pressed")) {
+          return {
+            count: async () => 1,
+            nth: () => ({
+              isVisible: async () => true,
+              isDisabled: async () => false,
+              getAttribute: async (name: string) => name === "aria-pressed" ? "false" : null,
+              click: async () => {
+                clicks += 1;
+                throw new Error("Click timeout");
+              },
+            }),
+          };
+        }
+        return { first: () => ({ isVisible: async () => false }) };
+      },
+    } as unknown as Page;
+    const result = await new ChatGptCapabilityPicker().ensureCapabilityDetailed(page, {
+      modelSlug: "chatgpt/gpt-6.2",
+      modelLabel: "GPT-6.2",
+      isAccountDefault: true,
+      thinkingEffort: "high",
+    });
+    expect(result.effortAdjusted).toBe(false);
+    expect(clicks).toBe(1);
+  });
+
   test("ChatGptCapabilityPicker & prepareProvider chờ Model Switcher thoát disabled và fail-closed nếu vẫn disabled", async () => {
     const picker = new ChatGptCapabilityPicker();
     let readinessChecks = 0;
@@ -843,7 +911,7 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
     expect(second).toEqual({ modelSelected: true, effortAdjusted: true });
     expect(triggerClicks).toBe(1);
 
-    // Khi model không có slider / thiếu data-selected-reasoning-effort vẫn cache đúng ở lượt 2
+    // Thiếu slider và effort attribute: không báo thành công hoặc cache kết quả chưa xác minh.
     picker.clearCache(pageWithCheckedRadio);
     hasEffortAttr = false;
     viewMode = "simple";
@@ -852,11 +920,11 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
     const sliderless1 = await picker.ensureCapabilityDetailed(pageWithCheckedRadio, target);
     const clicksAfterSliderless1 = triggerClicks;
     const sliderless2 = await picker.ensureCapabilityDetailed(pageWithCheckedRadio, target);
-    expect(sliderless1).toEqual({ modelSelected: true, effortAdjusted: true });
-    expect(sliderless2).toEqual({ modelSelected: true, effortAdjusted: true });
+    expect(sliderless1).toEqual({ modelSelected: true, effortAdjusted: false });
+    expect(sliderless2).toEqual({ modelSelected: true, effortAdjusted: false });
     expect(radioClicks).toBe(0);
     expect(clicksAfterSliderless1).toBe(2);
-    expect(triggerClicks).toBe(clicksAfterSliderless1);
+    expect(triggerClicks).toBeGreaterThan(clicksAfterSliderless1);
 
     // Kiểm tra telemetry từ picker thật, mô phỏng document cache qua Page.evaluate.
     picker.clearCache(pageWithCheckedRadio);
@@ -1067,6 +1135,84 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
     expect(composerLookupCalled).toBe(false);
   });
 
+  test("ChatGptBrowserWorker.submitPrompt không gửi lần hai khi click timeout nhưng generation đã bắt đầu", async () => {
+    const worker = new TestableChatGptWorker();
+    let clicks = 0;
+    let trials = 0;
+    let generating = false;
+    const helper = worker as unknown as {
+      findVisibleLocator: (page: Page, selector: string) => Promise<unknown>;
+      hasInFlightGeneration: (page: Page) => boolean;
+    };
+    helper.hasInFlightGeneration = () => generating;
+    helper.findVisibleLocator = async (_page, selector) => {
+      if (selector.includes("ProseMirror")) {
+        return { textContent: async () => "Test prompt" };
+      }
+      if (selector.includes("send-button")) {
+        return {
+          isEnabled: async () => true,
+          click: async (options?: { trial?: boolean }) => {
+            if (options?.trial) {
+              trials += 1;
+              if (trials === 1) throw new Error("Actionability timeout before dispatch");
+              return;
+            }
+            clicks += 1;
+            generating = true;
+            throw new Error("Click timeout after dispatch");
+          },
+        };
+      }
+      return undefined;
+    };
+    const page = { waitForTimeout: async () => {} } as unknown as Page;
+    await worker.callSubmitPrompt(page, { prompt: "Test prompt" } as Parameters<TestableChatGptWorker["callSubmitPrompt"]>[1]);
+    expect(trials).toBe(2);
+    expect(clicks).toBe(1);
+  });
+
+  test("ChatGptBrowserWorker.submitPrompt phân biệt lỗi đọc composer với nội dung trống", async () => {
+    const worker = new TestableChatGptWorker();
+    let reads = 0;
+    let clicks = 0;
+    let generating = false;
+    const helper = worker as unknown as {
+      findVisibleLocator: (page: Page, selector: string) => Promise<unknown>;
+      hasInFlightGeneration: (page: Page) => boolean;
+    };
+    helper.hasInFlightGeneration = () => generating;
+    helper.findVisibleLocator = async (_page, selector) => {
+      if (selector.includes("ProseMirror")) {
+        return {
+          textContent: async () => {
+            reads += 1;
+            if (reads === 1) throw new Error("Composer remounted");
+            if (reads === 2) return "";
+            if (reads === 4) return "Unexpected draft after trial";
+            return "Test prompt";
+          },
+        };
+      }
+      if (selector.includes("send-button")) {
+        return {
+          isEnabled: async () => true,
+          click: async (options?: { trial?: boolean }) => {
+            if (options?.trial) return;
+            expect(reads).toBeGreaterThanOrEqual(6);
+            clicks += 1;
+            generating = true;
+          },
+        };
+      }
+      return undefined;
+    };
+    const page = { waitForTimeout: async () => {} } as unknown as Page;
+    await worker.callSubmitPrompt(page, { prompt: "Test prompt" } as Parameters<TestableChatGptWorker["callSubmitPrompt"]>[1]);
+    expect(clicks).toBe(1);
+    expect(reads).toBeGreaterThanOrEqual(6);
+  });
+
   test("ChatGptBrowserWorker.insertPrompt focus composer mà không click chuột bị BelowComposer chặn", async () => {
     const worker = new ChatGptBrowserWorker();
     const helper = worker as unknown as {
@@ -1081,7 +1227,15 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
     let focusCount = 0;
     let clickCount = 0;
     let evaluateCount = 0;
+    let composerText = "";
     const composer = {
+      async evaluate(_callback: unknown, text: string) {
+        evaluateCount += 1;
+        composerText = text;
+      },
+      async textContent() {
+        return composerText;
+      },
       async focus() {
         focusCount += 1;
       },
@@ -1108,6 +1262,7 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
 
     expect(clickCount).toBe(0);
     expect(focusCount).toBeGreaterThan(0);
-    expect(evaluateCount).toBe(2);
+    expect(evaluateCount).toBe(1);
+    expect(composerText).toBe("x".repeat(1_501));
   });
 });
