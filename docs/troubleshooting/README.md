@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **129** | Race condition khi cấp phát browser tab đồng thời, vượt capacity hoặc tạo trùng conversation surface | `launcher`, `electron`, `all-providers`, `performance` | ⏳ Chờ User Test & Confirm | [129-concurrent-cold-tab-allocation-race.md](./129-concurrent-cold-tab-allocation-race.md) |
 | **128** | ChatGPT upload nhiều ảnh lỗi HTTP 502 do chọn nhầm camera input không hỗ trợ multiple | `chatgpt`, `web`, `playwright`, `attachment` | ⏳ Chờ User Test & Confirm | [128-chatgpt-multiple-image-camera-input-selection.md](./128-chatgpt-multiple-image-camera-input-selection.md) |
 | **127** | ChatGPT Free/Plus capability readiness, xác minh model và effort sau thao tác, không cache trạng thái chưa xác minh | `chatgpt`, `web`, `playwright`, `performance`, `cache` | ⏳ Chờ User Test & Confirm | [127-chatgpt-free-plus-capability-verification.md](./127-chatgpt-free-plus-capability-verification.md) |
 | **126** | Composer mất nội dung trước khi Send; xác minh insertion và tránh click Send lặp khi timeout | `chatgpt`, `web`, `playwright`, `performance` | ⏳ Chờ User Test & Confirm | [126-chatgpt-composer-insertion-and-submit-verification.md](./126-chatgpt-composer-insertion-and-submit-verification.md) |

@@ -403,7 +403,7 @@ class BrowserHost {
     const providerRunning = [...this.turnTabs.values()].some(
       (tab) => tab.status === "running" && (tab.provider || this.provider) === providerObj.id,
     );
-    if (providerRunning) {
+    if (providerRunning || this.turnTabManager?.hasPendingAllocation?.(providerObj.id)) {
       throw new Error(`Cannot switch or modify profiles for ${providerObj.displayName} while a Codex turn is running`);
     }
     if (this.manualOperation || this.loginOperation) {
@@ -1592,7 +1592,8 @@ class BrowserHost {
     if (this.externalChromeLogin.getState()?.active) {
       return this.snapshot();
     }
-    if (this.activeTraceId || [...this.turnTabs.values()].some((tab) => tab.status === "running")) {
+    if (this.activeTraceId || this.turnTabManager?.hasPendingAllocation?.()
+      || [...this.turnTabs.values()].some((tab) => tab.status === "running")) {
       throw new Error("Cannot start Chrome sign-in while a Codex turn is running");
     }
     if (providerId && providerId !== this.provider && typeof this.switchProvider === "function") {
@@ -1900,6 +1901,9 @@ class BrowserHost {
 
   async withManualOperation(name, action) {
     await this.ready();
+    if (this.turnTabManager?.hasPendingAllocation?.()) {
+      throw new Error("Browser is allocating a Codex turn");
+    }
     if (this.activeTraceId) {
       throw new Error(`Browser is running Codex turn ${this.activeTraceId}`);
     }

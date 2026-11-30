@@ -254,12 +254,12 @@ class BaseBrowserProvider {
     return this.ensureStore(profileId).bind(conversationKey, conversationId);
   }
 
-  prepareAllocation(turnTabs, conversationKey, removeTab) {
+  prepareAllocation(turnTabs, conversationKey, removeTab, pendingCount = 0) {
     const tabs = [...turnTabs.values()].filter(tab => (tab.provider || this.id) === this.id);
-    if (tabs.some(tab => tab.conversationKey === conversationKey)) return;
-
     const limit = this.maxSurfaces;
-    while (tabs.length >= limit) {
+    // Exact retained matches are handled by TurnTabManager.
+    // Pending allocations consume capacity just like materialized tabs.
+    while (tabs.length + pendingCount >= limit) {
       const reclaimable = tabs
         .filter(tab => tab.status === "ready")
         .sort((left, right) => {

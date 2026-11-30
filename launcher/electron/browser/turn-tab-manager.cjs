@@ -182,6 +182,8 @@ class TurnTabManager {
   } = {}) {
     this.host = host;
     this.turnTabs = host.turnTabs instanceof Map ? host.turnTabs : new Map();
+    this.pendingAllocations = new Map();
+    this.destroyed = false;
     this.closedTurnOwners = host.closedTurnOwners instanceof Map ? host.closedTurnOwners : new Map();
     this.userCancelledTurnOwners = host.userCancelledTurnOwners instanceof Map ? host.userCancelledTurnOwners : new Map();
     this.lastClosedAtByProvider = host.lastClosedAtByProvider instanceof Map
@@ -381,9 +383,6 @@ class TurnTabManager {
     const providerObj = this.resolveProvider(providerId);
     const id = randomBytes(12).toString("base64url");
     const surfaceId = randomBytes(24).toString("base64url");
-    const ordinal = Array.from({ length: MAX_BROWSER_TABS }, (_unused, index) => index + 1)
-      .find(candidate => ![...this.turnTabs.values()].some(tab => tab.ordinal === candidate));
-    if (!ordinal) throw new Error("Browser tab allocation is inconsistent");
     const resolvedInitialUrl = typeof initialUrl === "string" && initialUrl.trim() && providerObj.isAllowedNavigation(initialUrl)
       ? initialUrl.trim()
       : null;
@@ -400,6 +399,19 @@ class TurnTabManager {
     if (this.host.backgroundWorkerHost && typeof this.host.backgroundWorkerHost.ensureReady === "function") {
       await this.host.backgroundWorkerHost.ensureReady();
     }
+    signal?.throwIfAborted();
+    if (this.destroyed) throw new Error("Browser host destroyed");
+    if (this.userCancelledTurnOwners.has(traceId)) {
+      throw new BrowserTurnCancelledError(traceId);
+    }
+    if (this.host.manualOperation) {
+      throw new Error(`Browser is busy with ${this.host.manualOperation}`);
+    }
+    this.resolveTargetProfileId(providerObj, activeProfileId);
+    // Allocate the ordinal immediately before creating the surface.
+    const ordinal = Array.from({ length: MAX_BROWSER_TABS }, (_unused, index) => index + 1)
+      .find(candidate => ![...this.turnTabs.values()].some(tab => tab.ordinal === candidate));
+    if (!ordinal) throw new Error("Browser tab allocation is inconsistent");
     const view = new WebContentsView({
       webPreferences: {
         partition: targetPartition,
@@ -823,17 +835,32 @@ class TurnTabManager {
     return false;
   }
 
-  _hasCapacityForNewTab(providerObj, conversationKey) {
-    if (this.turnTabs.size >= MAX_BROWSER_TABS && !this._hasReclaimableTab(null)) {
+  pendingAllocationCount(providerId = null) {
+    let count = 0;
+    for (const reservation of this.pendingAllocations.values()) {
+      if (providerId && reservation.provider !== providerId) continue;
+      const materialized = [...this.turnTabs.values()].some(tab =>
+        tab.traceId === reservation.traceId && tab.helperPid === reservation.helperPid,
+      );
+      if (!materialized) count += 1;
+    }
+    return count;
+  }
+
+  hasPendingAllocation(providerId = null) {
+    return [...this.pendingAllocations.values()].some(reservation =>
+      !providerId || reservation.provider === providerId,
+    );
+  }
+
+  _hasCapacityForNewTab(providerObj) {
+    if (this.turnTabs.size + this.pendingAllocationCount() >= MAX_BROWSER_TABS && !this._hasReclaimableTab(null)) {
       return false;
     }
     const providerTabs = [...this.turnTabs.values()].filter(
       (tab) => (tab.provider || providerObj.id) === providerObj.id,
     );
-    if (providerTabs.length < providerObj.maxSurfaces) return true;
-    if (conversationKey && providerTabs.some((tab) => tab.conversationKey === conversationKey)) {
-      return true;
-    }
+    if (providerTabs.length + this.pendingAllocationCount(providerObj.id) < providerObj.maxSurfaces) return true;
     return providerTabs.some((tab) => tab.status === "ready");
   }
 
@@ -912,11 +939,15 @@ class TurnTabManager {
 
     while (true) {
       signal?.throwIfAborted();
+      if (this.destroyed) throw new Error("Browser host destroyed");
       if (this.host.manualOperation) {
         throw new Error(`Browser is busy with ${this.host.manualOperation}`);
       }
       if (this.userCancelledTurnOwners.has(traceId)) {
         throw new BrowserTurnCancelledError(traceId);
+      }
+      if (this.pendingAllocations.has(traceId)) {
+        throw new Error(`Browser turn ${traceId} is already being allocated`);
       }
       const sameTrace = [...this.turnTabs.values()].find((tab) => tab.traceId === traceId);
       if (sameTrace && (sameTrace.conversationKey !== conversationKey
@@ -1010,7 +1041,7 @@ class TurnTabManager {
 
       const remainingWaitMs = waitDeadline > 0 ? waitDeadline - Date.now() : 0;
       const remainingSameKeyWaitMs = sameKeyWaitDeadline > 0 ? sameKeyWaitDeadline - Date.now() : 0;
-      const runningSameKey = conversationKey ? [...this.turnTabs.values()].find((tab) => (
+      const runningSameKey = conversationKey ? [...this.turnTabs.values(), ...this.pendingAllocations.values()].find((tab) => (
         tab.status === "running"
         && tab.traceId !== traceId
         && tab.conversationKey === conversationKey
@@ -1049,7 +1080,11 @@ class TurnTabManager {
         throw error;
       }
 
-      if (!this._hasCapacityForNewTab(providerObj, conversationKey) && remainingWaitMs > 0) {
+      if (runningSameKey) {
+        throw new TurnTabWaitTimeoutError("Timed out waiting for active conversation tab");
+      }
+
+      if (!this._hasCapacityForNewTab(providerObj) && remainingWaitMs > 0) {
         this.host.logger?.info?.("browser.turn_wait_slot", {
           traceId,
           provider: providerId,
@@ -1071,12 +1106,15 @@ class TurnTabManager {
         }
       }
 
-      if (providerId === "ai-studio") {
+      if (!this._hasCapacityForNewTab(providerObj)) {
+        throw new TurnTabWaitTimeoutError("Timed out waiting for an available browser tab slot");
+      }
+
+      const lastClosedAt = this.lastClosedAtByProvider.get("ai-studio") || 0;
+      if (providerId === "ai-studio" && lastClosedAt > 0
+        && Date.now() - lastClosedAt < this.aiStudioReopenCooldownMs) {
         await this._waitAiStudioReopenCooldown(providerId, traceId, signal);
-        const postCooldownWaitMs = waitDeadline > 0 ? waitDeadline - Date.now() : 0;
-        if (!this._hasCapacityForNewTab(providerObj, conversationKey) && postCooldownWaitMs > 0) {
-          continue;
-        }
+        continue;
       }
 
       break;
@@ -1085,8 +1123,28 @@ class TurnTabManager {
     providerObj.prepareAllocation(
       this.turnTabs,
       conversationKey,
-      tab => (this.host.removeTurnTab || this.removeTurnTab).call(this.host, tab, false),
+      tab => this.host.removeTurnTab ? this.host.removeTurnTab(tab, false) : this.removeTurnTab(tab, false),
+      this.pendingAllocationCount(providerId),
     );
+    if (this.turnTabs.size + this.pendingAllocationCount() >= MAX_BROWSER_TABS) {
+      const evicted = this.host.evictOldestReclaimableTurnTab
+        ? this.host.evictOldestReclaimableTurnTab()
+        : this.evictOldestReclaimableTurnTab();
+      if (!evicted) {
+        throw new TurnTabWaitTimeoutError("Timed out waiting for an available browser tab slot");
+      }
+    }
+    // Reserve capacity and conversation identity before any asynchronous creation.
+    const reservation = {
+      traceId,
+      helperPid,
+      conversationKey,
+      connectorIdentity,
+      provider: providerId,
+      profileId: activeProfileId,
+      status: "running",
+    };
+    this.pendingAllocations.set(traceId, reservation);
     const createTab = this.host.createTurnTab || ((...args) => this.createTurnTab(...args));
     const createTabArgs = [
       traceId,
@@ -1105,7 +1163,26 @@ class TurnTabManager {
       createTabArgs.push(initialUrl);
     }
     const allocationStartedAt = performance.now();
-    const tab = await createTab.call(this.host, ...createTabArgs);
+    let tab;
+    try {
+      tab = await createTab.call(this.host, ...createTabArgs);
+      signal?.throwIfAborted();
+      if (this.destroyed) throw new Error("Browser host destroyed");
+    } catch (error) {
+      const partial = [...this.turnTabs.values()].find(candidate =>
+        candidate.traceId === traceId && candidate.helperPid === helperPid,
+      );
+      if (partial) {
+        if (this.host.removeTurnTab) this.host.removeTurnTab(partial, true);
+        else this.removeTurnTab(partial, true);
+      }
+      throw error;
+    } finally {
+      this.pendingAllocations.delete(traceId);
+      if (!tab || tab.status !== "running" || !this.turnTabs.has(tab.id)) {
+        this._notifyTabReleased(reservation);
+      }
+    }
     const tabAllocationMs = performance.now() - allocationStartedAt;
     this.host.homeSurfaceOpen = false;
     if (this._shouldSelectTabOnBegin(tab, reveal)) {
@@ -1219,6 +1296,7 @@ class TurnTabManager {
   }
 
   destroy() {
+    this.destroyed = true;
     this.scheduler.destroy(new Error("Browser host destroyed"));
     if (this.turnLeaseSweep) {
       clearInterval(this.turnLeaseSweep);

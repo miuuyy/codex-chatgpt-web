@@ -164,6 +164,163 @@ test("TurnTabManager xếp hàng reactive khi chạm trần maxSurfaces (M365 = 
   assert.equal(logs.some(([, ev]) => ev === "browser.turn_wait_slot"), true);
 });
 
+test("Concurrent cold allocation reserves M365 capacity before asynchronous tab creation", async () => {
+  const { host, manager } = createReactiveHostStub({
+    provider: "m365",
+    slotWaitTimeoutMs: 1_000,
+  });
+  const originalCreate = host.createTurnTab.bind(host);
+  let releaseCreation;
+  const creationGate = new Promise(resolve => { releaseCreation = resolve; });
+  let creationAttempts = 0;
+  host.createTurnTab = async (...args) => {
+    creationAttempts += 1;
+    await creationGate;
+    args[4]?.throwIfAborted();
+    return originalCreate(...args);
+  };
+  const controllers = Array.from({ length: 4 }, () => new AbortController());
+  const requests = controllers.map((controller, index) =>
+    manager.beginTurn(
+      `cold_capacity_${index}`,
+      false,
+      process.pid,
+      String(index + 1).repeat(64),
+      "m365",
+      false,
+      "m365",
+      controller.signal,
+    ),
+  );
+  const settled = Promise.allSettled(requests);
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(creationAttempts, 3, "pending allocations must count toward provider capacity");
+    assert.equal(manager.scheduler.pendingSlotCount("m365"), 1);
+    releaseCreation();
+    await Promise.all(requests.slice(0, 3));
+    assert.equal(host.turnTabs.size, 3);
+    await manager.endTurn("cold_capacity_0", process.pid, "completed", false, undefined, false, false);
+    await requests[3];
+    assert.equal(host.turnTabs.size, 3);
+    assert.equal(manager.scheduler.pendingCount(), 0);
+  } finally {
+    for (const controller of controllers) controller.abort();
+    releaseCreation();
+    await settled;
+    manager.destroy();
+  }
+});
+
+test("Concurrent cold requests with identical conversation identity cannot allocate duplicate surfaces", async () => {
+  const { host, manager } = createReactiveHostStub({
+    provider: "chatgpt",
+    slotWaitTimeoutMs: 1_000,
+  });
+  const originalCreate = host.createTurnTab.bind(host);
+  let releaseCreation;
+  const creationGate = new Promise(resolve => { releaseCreation = resolve; });
+  let creationAttempts = 0;
+  host.createTurnTab = async (...args) => {
+    creationAttempts += 1;
+    await creationGate;
+    args[4]?.throwIfAborted();
+    return originalCreate(...args);
+  };
+  const key = "a".repeat(64);
+  const controller = new AbortController();
+  const requests = ["cold_same_key_1", "cold_same_key_2"].map(traceId =>
+    manager.beginTurn(traceId, false, process.pid, key, "chatgpt", false, "chatgpt", controller.signal),
+  );
+  const settled = Promise.allSettled(requests);
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(creationAttempts, 1, "same-key serialization must include pending allocation");
+    assert.equal(manager.scheduler.pendingKeyCount("chatgpt", "default", key), 1);
+    releaseCreation();
+    const first = await requests[0];
+    await manager.endTurn("cold_same_key_1", process.pid, "completed", false, undefined, true, true,
+      "12345678-1234-4234-8234-123456789abc");
+    const second = await requests[1];
+    assert.equal(second.reused, true);
+    assert.equal(second.tabId, first.tabId);
+    assert.equal(host.turnTabs.size, 1);
+    assert.equal(creationAttempts, 1);
+  } finally {
+    controller.abort();
+    releaseCreation();
+    await settled;
+    manager.destroy();
+  }
+});
+
+test("Failed pending allocation releases its reservation and wakes the next same-key request", async () => {
+  const { host, manager } = createReactiveHostStub({
+    provider: "chatgpt",
+    slotWaitTimeoutMs: 1_000,
+  });
+  const originalCreate = host.createTurnTab.bind(host);
+  let rejectCreation;
+  const creationGate = new Promise((_, reject) => { rejectCreation = reject; });
+  host.createTurnTab = async (...args) => {
+    if (args[0] === "failed_creation") await creationGate;
+    return originalCreate(...args);
+  };
+  const key = "b".repeat(64);
+  const controller = new AbortController();
+  const first = manager.beginTurn("failed_creation", false, process.pid, key, "chatgpt", false, "chatgpt", controller.signal);
+  const firstRejection = assert.rejects(first, /synthetic bootstrap failure/);
+  const next = manager.beginTurn("next_creation", false, process.pid, key, "chatgpt", false, "chatgpt", controller.signal);
+  const settled = Promise.allSettled([first, next, firstRejection]);
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(manager.pendingAllocationCount("chatgpt"), 1);
+    assert.equal(manager.scheduler.pendingKeyCount("chatgpt", "default", key), 1);
+    rejectCreation(new Error("synthetic bootstrap failure"));
+    await firstRejection;
+    const lease = await next;
+    assert.equal(lease.reused, false);
+    assert.equal(host.turnTabs.size, 1);
+    assert.equal(manager.pendingAllocationCount(), 0);
+    assert.equal(manager.scheduler.pendingCount(), 0);
+  } finally {
+    controller.abort();
+    rejectCreation(new Error("test cleanup"));
+    await settled;
+    manager.destroy();
+  }
+});
+
+test("Pending allocation blocks profile mutation only for its own provider", async () => {
+  const { host, manager } = createReactiveHostStub({ provider: "chatgpt" });
+  const originalCreate = host.createTurnTab.bind(host);
+  let releaseCreation;
+  const gate = new Promise(resolve => { releaseCreation = resolve; });
+  host.createTurnTab = async (...args) => {
+    await gate;
+    return originalCreate(...args);
+  };
+  const request = manager.beginTurn("profile_guard", false, process.pid, "c".repeat(64), "chatgpt", false, "chatgpt");
+  const settled = Promise.allSettled([request]);
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(host.turnTabs.size, 0);
+    assert.equal(manager.hasPendingAllocation("chatgpt"), true);
+    assert.throws(
+      () => BrowserHost.prototype._assertProfileMutationAllowed.call(host, "chatgpt"),
+      /while a Codex turn is running/,
+    );
+    assert.equal(BrowserHost.prototype._assertProfileMutationAllowed.call(host, "gemini").id, "gemini");
+    releaseCreation();
+    await request;
+    assert.equal(manager.hasPendingAllocation(), false);
+  } finally {
+    releaseCreation();
+    await settled;
+    manager.destroy();
+  }
+});
+
 test("Đóng tab AI Studio ở trạng thái ready (evict/reconcile) KHÔNG kích hoạt cooldown 3s", () => {
   const { host, manager } = createReactiveHostStub({ provider: "ai-studio" });
   const readyTab = {
