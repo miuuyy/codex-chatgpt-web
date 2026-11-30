@@ -26,6 +26,110 @@ async function createStore(t, options = {}) {
   return { store, filePath };
 }
 
+test("Performance Control API dùng chung store với UI và yêu cầu xác thực", async t => {
+  const { store } = await createStore(t, {
+    collectSample: () => ({ cpuPercent: 2 }),
+  });
+  const server = await new BrowserControlServer({
+    logger: { info() {}, warn() {}, error() {} },
+    getBrowserHost: () => null,
+    getPreferences: () => ({}),
+    performanceStore: store,
+  }).start();
+  t.after(() => server.close());
+  const { endpoint, token } = server.descriptor();
+  const request = async (route, method = "GET", payload, authorized = true) => {
+    const response = await fetch(`${endpoint}/v1/performance/${route}`, {
+      method,
+      headers: {
+        ...(authorized ? { authorization: `Bearer ${token}` } : {}),
+        ...(method === "POST" ? { "content-type": "application/json" } : {}),
+      },
+      ...(method === "POST" ? { body: JSON.stringify(payload ?? {}) } : {}),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+
+  for (const [route, method] of [
+    ["status", "GET"],
+    ["sessions", "GET"],
+    ["sessions/missing", "GET"],
+    ["start", "POST"],
+    ["stop", "POST"],
+  ]) {
+    assert.equal((await request(route, method, {}, false)).status, 401);
+  }
+  assert.equal(store.recordingId, null);
+  assert.equal((await request("status")).body.recordingId, null);
+  assert.equal((await request("start")).status, 404);
+  assert.equal((await request("start", "POST", { name: "" })).status, 400);
+  assert.equal((await request("start", "POST", { name: "x".repeat(101) })).status, 400);
+  assert.equal((await request("start", "POST", { name: "B04", extra: true })).status, 400);
+  assert.equal((await request("start", "POST", [])).status, 400);
+
+  const started = await request("start", "POST", { name: "B04-throttled" });
+  assert.equal(started.status, 200);
+  const id = started.body.recordingId;
+  assert.ok(id);
+  assert.equal(store.recordingId, id);
+  assert.equal((await store.snapshot()).selected.name, "B04-throttled");
+  assert.equal((await request("start", "POST", { name: "B04-throttled" })).body.recordingId, id);
+  assert.equal((await request("start", "POST", { name: "Other" })).status, 409);
+  assert.equal(store.recordingId, id);
+  assert.equal((await request("stop", "POST", { unexpected: true })).status, 400);
+  assert.equal(store.recordingId, id);
+
+  store.recordTurn(id, {
+    traceId: "trace-123",
+    providerId: "chatgpt",
+    status: "completed",
+    timings: { totalMs: 42 },
+  });
+  const status = await request("status");
+  assert.equal(status.status, 200);
+  assert.equal(status.body.activeSession.turnCount, 1);
+  assert.equal(status.body.activeSession.turns, undefined);
+  const list = await request("sessions");
+  assert.equal(list.body.sessions.length, 1);
+  assert.equal(list.body.sessions[0].id, id);
+  assert.equal(list.body.sessions[0].samples, undefined);
+
+  const details = await request(`sessions/${id}`);
+  assert.equal(details.status, 200);
+  assert.equal(details.body.session.turns[0].timings.totalMs, 42);
+  assert.equal((await request("sessions/nonexistent")).status, 404);
+  assert.equal((await request("sessions/%ZZ")).status, 400);
+
+  const stopped = await request("stop", "POST");
+  assert.equal(stopped.status, 200);
+  assert.equal(stopped.body.recordingId, null);
+  assert.equal(stopped.body.session.id, id);
+  assert.ok(stopped.body.session.endedAt);
+  assert.equal(store.recordingId, null);
+  assert.equal((await request("stop", "POST")).status, 200);
+
+  // Recording bắt đầu từ UI (IPC) phải được CLI nhìn thấy ngay.
+  const fromUi = await store.start("UI recording");
+  assert.equal((await request("status")).body.recordingId, fromUi.recordingId);
+  await store.stop();
+  assert.equal((await request("status")).body.recordingId, null);
+});
+
+test("Performance Control API báo unavailable khi không có store", async t => {
+  const server = await new BrowserControlServer({
+    logger: { info() {}, warn() {}, error() {} },
+    getBrowserHost: () => null,
+    getPreferences: () => ({}),
+  }).start();
+  t.after(() => server.close());
+  const { endpoint, token } = server.descriptor();
+  const response = await fetch(`${endpoint}/v1/performance/status`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).error, "performance_store_unavailable");
+});
+
 test("PerformanceStore chỉ thu thập dữ liệu trong recording và lưu lịch sử an toàn", async t => {
   const { store, filePath } = await createStore(t, {
     collectSample: () => ({

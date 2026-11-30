@@ -1,0 +1,228 @@
+import { describe, expect, test } from "bun:test";
+import {
+  buildCodexArgs,
+  CodexBenchmarkEvents,
+  evaluateRecording,
+  type BenchmarkInvocation,
+} from "../scripts/performance-benchmark";
+
+const gateway = "http://127.0.0.1:17841";
+const threadId = "01a22ab9-0307-7892-aeba-0e8d056669e9";
+
+function invocation(label: string, startedAt: number, endedAt: number): BenchmarkInvocation {
+  return {
+    label, startedAt, endedAt, threadId,
+    exitCode: 0, completed: true, exactReply: true,
+    cancelled: false, timedOut: false, failed: false,
+  };
+}
+
+function turn(traceId: string, allocation: string, tabId = "tab-a") {
+  return {
+    traceId, allocation, tabId,
+    providerId: "chatgpt",
+    modelId: "chatgpt/gpt-6.2",
+    profileId: "profile-a",
+    status: "completed",
+    timings: { acquireMs: allocation === "cold" ? 2000 : 5, totalMs: 25000 },
+  };
+}
+
+function session(turns: unknown[], tabEvents: unknown[] = []) {
+  return {
+    interrupted: false,
+    endedAt: 200000,
+    dropped: { turns: 0, samples: 0, tabEvents: 0 },
+    turns,
+    tabEvents,
+    samples: [{ runningTabs: 0 }, { runningTabs: 0 }],
+  };
+}
+
+describe("PerformanceBenchmarkRunner", () => {
+  test("cold invocation giữ sandbox read-only, route local và ephemeral", () => {
+    const args = buildCodexArgs(gateway, undefined, true);
+    expect(args).toContain("--sandbox");
+    expect(args).toContain("read-only");
+    expect(args).toContain("--ephemeral");
+    expect(args).toContain("--json");
+    expect(args).toContain('openai_base_url="http://127.0.0.1:17841/v1"');
+    expect(args).not.toContain("--dangerously-bypass-approvals-and-sandbox");
+  });
+
+  test("resume sử dụng thread ID chính xác và không dùng ephemeral", () => {
+    const args = buildCodexArgs(gateway, threadId);
+    expect(args.slice(0, 2)).toEqual(["exec", "resume"]);
+    expect(args).toContain(threadId);
+    expect(args).toContain('sandbox_mode="read-only"');
+    expect(args).not.toContain("--last");
+    expect(args).not.toContain("--ephemeral");
+    expect(() => buildCodexArgs(gateway, threadId, true)).toThrow();
+  });
+
+  test("JSONL xác nhận thread, phản hồi chính xác và turn completed", () => {
+    const events = new CodexBenchmarkEvents();
+    events.accept("non-JSON warning");
+    events.accept(JSON.stringify({ type: "thread.started", thread_id: threadId }));
+    events.accept(JSON.stringify({
+      type: "item.completed", item: { type: "agent_message", text: "OK\n" },
+    }));
+    events.accept(JSON.stringify({ type: "turn.completed" }));
+    expect(events.threadId).toBe(threadId);
+    expect(events.completed).toBe(true);
+    expect(events.exactReply).toBe(true);
+    expect(events.failed).toBe(false);
+  });
+
+  test("JSONL không coi câu chứa OK hoặc turn.failed là thành công", () => {
+    const events = new CodexBenchmarkEvents();
+    events.accept(JSON.stringify({
+      type: "item.completed", item: { type: "agent_message", text: "OK, đã xong" },
+    }));
+    events.accept(JSON.stringify({ type: "turn.failed" }));
+    expect(events.exactReply).toBe(false);
+    expect(events.failed).toBe(true);
+    expect(events.completed).toBe(false);
+  });
+
+  test("B03 xác nhận cùng thread, cùng tab và retained allocation", () => {
+    const calls = [invocation("seed", 1000, 5000), invocation("reuse", 10000, 15000)];
+    const traces = [
+      { threadId, traceId: "trace-a", capturedAt: 2000 },
+      { threadId, traceId: "trace-b", capturedAt: 11000 },
+    ];
+    const result = evaluateRecording("B03", session([
+      turn("trace-a", "cold"), turn("trace-b", "retained"),
+    ]), calls, traces);
+    expect(result.valid).toBe(true);
+    expect(result.matchedTurnCount).toBe(2);
+    expect(result.unattributedTurnCount).toBe(0);
+  });
+
+  test("B03 không hợp lệ nếu retained allocation sử dụng tab khác", () => {
+    const result = evaluateRecording("B03", session([
+      turn("trace-a", "cold"), turn("trace-b", "retained", "tab-b"),
+    ]), [invocation("seed", 1000, 5000), invocation("reuse", 10000, 15000)], [
+      { threadId, traceId: "trace-a", capturedAt: 2000 },
+      { threadId, traceId: "trace-b", capturedAt: 11000 },
+    ]);
+    expect(result.valid).toBe(false);
+    expect(result.reasons).toContain("same_tab_retained_reuse_not_verified");
+  });
+
+  test("B04 cần throttled event của đúng tab giữa warm control và resume", () => {
+    const calls = [
+      invocation("seed", 1000, 5000),
+      invocation("warm-control", 10000, 15000),
+      invocation("after-throttling", 120000, 130000),
+    ];
+    const traces = [
+      { threadId, traceId: "trace-a", capturedAt: 2000 },
+      { threadId, traceId: "trace-b", capturedAt: 11000 },
+      { threadId, traceId: "trace-c", capturedAt: 121000 },
+    ];
+    const turns = [
+      turn("trace-a", "cold"), turn("trace-b", "retained"), turn("trace-c", "retained"),
+    ];
+    const valid = evaluateRecording("B04", session(turns, [
+      { event: "throttled", tabId: "tab-a", timestamp: 105000 },
+    ]), calls, traces);
+    expect(valid.valid).toBe(true);
+    const invalid = evaluateRecording("B04", session(turns, [
+      { event: "throttled", tabId: "other-tab", timestamp: 105000 },
+    ]), calls, traces);
+    expect(invalid.valid).toBe(false);
+    expect(invalid.reasons).toContain("throttled_event_not_verified");
+  });
+
+  test("không trộn browser turn của conversation điều khiển vào benchmark", () => {
+    const result = evaluateRecording("B02B", session([
+      turn("trace-a", "cold"), turn("foreign-trace", "retained"),
+    ]), [invocation("cold", 1000, 5000)], [
+      { threadId, traceId: "trace-a", capturedAt: 2000 },
+      { threadId: "controller-thread", traceId: "foreign-trace", capturedAt: 3000 },
+    ]);
+    expect(result.valid).toBe(false);
+    expect(result.matchedTurnCount).toBe(1);
+    expect(result.unattributedTurnCount).toBe(1);
+    expect(result.resourceMetricsUsable).toBe(false);
+    expect(result.reasons).toContain("unattributed_browser_turns");
+  });
+
+  test("B01 chỉ hợp lệ khi không có browser workload", () => {
+    expect(evaluateRecording("B01", session([]), [], []).valid).toBe(true);
+    expect(evaluateRecording("B01", session([turn("foreign", "cold")]), [], []).valid).toBe(false);
+  });
+
+  test("B06 yêu cầu CLI cancellation và aborted browser turn", () => {
+    const call = {
+      ...invocation("cancel", 1000, 5000),
+      cancelled: true, completed: false, exactReply: false, exitCode: null,
+    };
+    const traces = [{ threadId, traceId: "trace-a", capturedAt: 2000 }];
+    const result = evaluateRecording("B06", session([
+      { ...turn("trace-a", "cold"), status: "aborted" },
+    ]), [call], traces);
+    expect(result.valid).toBe(true);
+    const invalid = evaluateRecording("B06", session([
+      turn("trace-a", "cold"),
+    ]), [call], traces);
+    expect(invalid.valid).toBe(false);
+    expect(invalid.reasons).toContain("cancellation_not_verified");
+    const timeout = evaluateRecording("B06", session([
+      { ...turn("trace-a", "cold"), status: "aborted" },
+    ]), [{ ...call, timedOut: true }], traces);
+    expect(timeout.valid).toBe(false);
+    expect(timeout.reasons).toContain("cancellation_not_verified");
+  });
+
+  test("B05 chỉ hợp lệ khi quan sát được ít nhất hai browser tab chạy đồng thời", () => {
+    const otherThread = "01a22ab9-0307-7892-aeba-0e8d056669e8";
+    const calls = [
+      invocation("concurrent-1", 1000, 5000),
+      { ...invocation("concurrent-2", 1000, 5000), threadId: otherThread },
+    ];
+    const traces = [
+      { threadId, traceId: "trace-a", capturedAt: 2000 },
+      { threadId: otherThread, traceId: "trace-b", capturedAt: 2100 },
+    ];
+    const data = session([turn("trace-a", "cold"), turn("trace-b", "cold", "tab-b")]);
+    const invalid = evaluateRecording("B05", data, calls, traces);
+    expect(invalid.valid).toBe(false);
+    expect(invalid.reasons).toContain("concurrent_browser_workload_not_verified");
+    expect(invalid.resourceSummary).toBeNull();
+    const valid = evaluateRecording("B05", {
+      ...data,
+      samples: [{ runningTabs: 0 }, { runningTabs: 2 }, { runningTabs: 0 }],
+    }, calls, traces);
+    expect(valid.valid).toBe(true);
+    expect(valid.resourceSummary).toBeDefined();
+  });
+
+  test("resource summary không biến metric bị thiếu thành số 0", () => {
+    const result = evaluateRecording("B01", {
+      ...session([]),
+      samples: [
+        { runningTabs: 0, cpuPercent: 2, workingSetKb: 1000 },
+        { runningTabs: 0, cpuPercent: 4 },
+      ],
+    }, [], []);
+    expect(result.valid).toBe(true);
+    expect(result.resourceSummary).toMatchObject({
+      cpuPercent: { count: 2, mean: 3, p95: 4, max: 4 },
+      workingSetKb: { count: 1, mean: 1000, p95: 1000, max: 1000 },
+      rendererWorkingSetKb: { count: 0, mean: null, p95: null, max: null },
+    });
+  });
+
+  test("recording bị gián đoạn hoặc dropped records không được đánh dấu hợp lệ", () => {
+    const result = evaluateRecording("B01", {
+      ...session([]),
+      interrupted: true,
+      dropped: { samples: 1, turns: 0, tabEvents: 0 },
+    }, [], []);
+    expect(result.valid).toBe(false);
+    expect(result.reasons).toContain("recording_not_closed");
+    expect(result.reasons).toContain("records_dropped");
+  });
+});

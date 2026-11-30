@@ -173,9 +173,96 @@ class BrowserControlServer {
     }
   }
 
+  async handlePerformance(request, response) {
+    const route = request.url;
+    const store = this.performanceStore;
+    if (!store) {
+      writeJson(response, 503, { error: "performance_store_unavailable" });
+      return;
+    }
+
+    const summarize = snapshot => ({
+      recordingId: snapshot.recordingId,
+      storageError: snapshot.storageError,
+      sampleIntervalMs: snapshot.sampleIntervalMs,
+      activeSession: snapshot.sessions.find(session => session.id === snapshot.recordingId) ?? null,
+    });
+
+    if (request.method === "GET" && route === "/v1/performance/status") {
+      writeJson(response, 200, summarize(await store.snapshot()));
+      return;
+    }
+    if (request.method === "GET" && route === "/v1/performance/sessions") {
+      const snapshot = await store.snapshot();
+      writeJson(response, 200, { ...summarize(snapshot), sessions: snapshot.sessions });
+      return;
+    }
+    if (request.method === "GET" && route.startsWith("/v1/performance/sessions/")) {
+      let sessionId;
+      try {
+        sessionId = decodeURIComponent(route.slice("/v1/performance/sessions/".length));
+      } catch {
+        writeJson(response, 400, { error: "invalid_session_id" });
+        return;
+      }
+      if (!/^[a-zA-Z0-9._:/@+-]{1,160}$/.test(sessionId)) {
+        writeJson(response, 400, { error: "invalid_session_id" });
+        return;
+      }
+      const snapshot = await store.snapshot(sessionId);
+      // snapshot mặc định fallback sang phiên active/latest; API get phải khớp chính xác ID.
+      if (snapshot.selected?.id !== sessionId) {
+        writeJson(response, 404, { error: "performance_session_not_found" });
+        return;
+      }
+      writeJson(response, 200, { ...summarize(snapshot), session: snapshot.selected });
+      return;
+    }
+    if (request.method === "POST" && (
+      route === "/v1/performance/start" || route === "/v1/performance/stop"
+    )) {
+      let body;
+      try {
+        body = await readJson(request);
+      } catch {
+        writeJson(response, 400, { error: "invalid_performance_request" });
+        return;
+      }
+      const starting = route === "/v1/performance/start";
+      if (!body || typeof body !== "object" || Array.isArray(body)
+        || Object.keys(body).some(key => !starting || key !== "name")
+        || (body.name !== undefined && (
+          typeof body.name !== "string" || !body.name.trim() || body.name.length > 100
+        ))) {
+        writeJson(response, 400, { error: "invalid_performance_request" });
+        return;
+      }
+      const snapshot = starting ? await store.start(body.name) : await store.stop();
+      const status = summarize(snapshot);
+      // Start không được âm thầm đổi tên hoặc dừng recording đang hoạt động.
+      if (starting && body.name !== undefined && status.activeSession?.name !== body.name.trim()) {
+        writeJson(response, 409, {
+          error: "performance_recording_already_active",
+          ...status,
+        });
+        return;
+      }
+      writeJson(response, 200, {
+        ...status,
+        session: snapshot.sessions.find(session => session.id === snapshot.selected?.id) ?? null,
+      });
+      return;
+    }
+    writeJson(response, 404, { error: "not_found" });
+  }
+
   async handle(request, response) {
     if (!secureTokenMatches(this.token, request.headers.authorization)) {
       writeJson(response, 401, { error: "unauthorized" });
+      return;
+    }
+    if (request.url?.startsWith("/v1/performance/")) {
+      await this.handlePerformance(request, response);
       return;
     }
     const isTurn = request.url === "/v1/turn/start"
