@@ -18,6 +18,7 @@ import { PersonalizationSurface } from "./components/PersonalizationSurface";
 import { ModelsSurface } from "./components/ModelsSurface";
 import { SkillsSurface } from "./components/SkillsSurface";
 import { UsageSurface } from "./components/UsageSurface";
+import { PerformanceSurface } from "./components/PerformanceSurface";
 import { AppUpdaterSection } from "./components/AppUpdaterSection";
 import type {
   BrowserProviderInfo,
@@ -571,6 +572,12 @@ function LauncherShell({
                   label={copy.usage}
                   onClick={() => navigateSurface("usage")}
                 />
+                <SidebarItem
+                  active={surface === "performance"}
+                  icon="activity"
+                  label={copy.performance}
+                  onClick={() => navigateSurface("performance")}
+                />
               </SidebarGroup>
             </nav>
 
@@ -656,6 +663,12 @@ function LauncherShell({
                 api={api!}
                 copy={copy}
                 setError={setError}
+              />
+            ) : null}
+            {surface === "performance" ? (
+              <PerformanceSurface
+                api={api!}
+                copy={copy}
               />
             ) : null}
             {surface === "settings" ? (

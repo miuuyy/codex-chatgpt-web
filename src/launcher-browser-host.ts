@@ -65,6 +65,7 @@ export interface LauncherBrowserConnection {
   context: BrowserContext;
   page: Page;
   release?: () => Promise<void>;
+  reusedCdp?: boolean;
 }
 
 function assertLoopbackEndpoint(value: unknown, label: string): string {
@@ -457,6 +458,7 @@ export async function connectLauncherBrowserHost(
         context,
         page,
         release: lease.release,
+        reusedCdp: lease.reusedConnection,
       };
     } catch (error) {
       if (lease.reusedConnection && allowStaleRetry && !abortSignal?.aborted && Date.now() < deadline) {
@@ -551,6 +553,11 @@ export type LauncherTurnActivity =
       connectorBound?: boolean;
       conversationId?: string;
       provider?: string;
+      performance?: {
+        modelId?: string;
+        reusedCdp?: boolean;
+        timings: Record<string, number>;
+      };
     };
 
 // Startup must exceed the launcher's bootstrap + retry budget (20s + 0.5s + 30s). This is not a model-turn budget.
@@ -576,6 +583,7 @@ export async function notifyLauncherTurn(
   conversationId?: string;
   cancelledByUser?: boolean;
   authenticationRequired?: boolean;
+  performanceRecordingId?: string;
 }> {
   const descriptor = readLauncherBrowserHostDescriptor(descriptorPath);
   const controller = new AbortController();
@@ -626,6 +634,9 @@ export async function notifyLauncherTurn(
         ...(typeof body.targetId === "string" && body.targetId.trim() ? { targetId: body.targetId.trim() } : {}),
         reused: body.reused,
         connectorBound: body.connectorBound,
+        ...(typeof body.performanceRecordingId === "string"
+          ? { performanceRecordingId: body.performanceRecordingId }
+          : {}),
         ...(typeof body.conversationId === "string" ? { conversationId: body.conversationId } : {}),
       };
     }

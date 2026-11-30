@@ -206,6 +206,7 @@ class BrowserHost {
     onProviderProfilesChanged = null,
     externalChromeLogin = null,
     backgroundWorkerHost = null,
+    performanceStore = null,
   }) {
     this.window = window;
     this.descriptorPath = descriptorPath;
@@ -215,6 +216,7 @@ class BrowserHost {
     this.getConnectorName = getConnectorName;
     this.helper = helper;
     this.logger = logger;
+    this.performanceStore = performanceStore;
     this.onProviderProfilesChanged = onProviderProfilesChanged;
     this.externalChromeLogin = externalChromeLogin;
     if (profile !== "production" && profile !== "development") {

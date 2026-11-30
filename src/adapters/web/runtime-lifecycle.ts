@@ -9,6 +9,7 @@ import {
   startLauncherBrowserTurn,
 } from "./launcher-runtime";
 import type { LocalBrowserRuntime } from "./local-browser-runtime";
+import { PerformanceTurnContext } from "./execution/performance-turn-context";
 import type {
   WebProviderDefinition,
   WebTurnFinalStatus,
@@ -31,6 +32,7 @@ const defaultLifecycleOps: WebRuntimeLifecycleOps = {
 };
 
 export interface AcquiredWebTurnSurface {
+  performanceContext?: PerformanceTurnContext;
   descriptorPath?: string;
   launcherConnection: LauncherBrowserConnection | null;
   page: Page | null;
@@ -161,6 +163,9 @@ export async function acquireWebTurnSurface(options: {
 
   return {
     descriptorPath: descriptorPath ?? undefined,
+    ...(page && leaseStarted
+      ? { performanceContext: PerformanceTurnContext.get(page) }
+      : {}),
     launcherConnection,
     page,
     surfaceId,
@@ -226,6 +231,8 @@ export async function releaseWebTurnSurface(options: {
   if (!manageInEngine) return;
 
   if (acquired.descriptorPath && acquired.leaseStarted) {
+    const metrics = acquired.performanceContext;
+    metrics?.setModel(parsed?.modelId);
     const binding = options.retainOverride === false
       ? {
           connectorBound: false,
@@ -260,6 +267,7 @@ export async function releaseWebTurnSurface(options: {
         helperPid: process.pid,
         provider: definition.browser.launcherProviderId,
         status: finalStatus,
+        ...(metrics ? { performance: metrics.snapshot() } : {}),
         retain: binding.retain ?? true,
         connectorBound: binding.connectorBound,
         ...(binding.conversationId
@@ -287,5 +295,8 @@ export async function releaseWebTurnSurface(options: {
 
   if (definition.policies?.closeLauncherConnectionOnEnd ?? true) {
     await ops.closeTurn(acquired.launcherConnection);
+  }
+  if (acquired.page) {
+    PerformanceTurnContext.detach(acquired.page, acquired.performanceContext);
   }
 }

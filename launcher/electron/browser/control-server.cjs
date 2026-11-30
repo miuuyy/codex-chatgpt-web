@@ -38,11 +38,13 @@ function writeJson(response, status, body) {
 }
 
 class BrowserControlServer {
-  constructor({ logger, getBrowserHost, getPreferences, providerRegistry = null }) {
+  constructor({ logger, getBrowserHost, getPreferences, providerRegistry = null, performanceStore = null }) {
     this.logger = logger;
     this.getBrowserHost = getBrowserHost;
     this.getPreferences = getPreferences;
     this.providerRegistry = providerRegistry;
+    this.performanceStore = performanceStore;
+    this.performanceTurns = new Map();
     this.token = randomBytes(32).toString("base64url");
     this.port = 0;
     this.server = createServer((request, response) => {
@@ -106,6 +108,68 @@ class BrowserControlServer {
       if (requestUrl !== "/v1/turn/end" || !validSyntax) {
         throw new Error("conversationId is invalid");
       }
+    }
+  }
+
+  performanceTurnKey(body) {
+    return `${body.helperPid}:${body.traceId}`;
+  }
+
+  beginPerformanceTurn(body) {
+    const recordingId = this.performanceStore?.recordingId;
+    if (!recordingId) {
+      this.performanceTurns.clear();
+      return null;
+    }
+    for (const [key, entry] of this.performanceTurns) {
+      if (entry.recordingId !== recordingId) this.performanceTurns.delete(key);
+    }
+    return {
+      recordingId,
+      startedAt: performance.now(),
+      identity: {
+        traceId: body.traceId,
+        providerId: body.provider || "m365",
+        profileId: body.profileId,
+        ...(body.connectorIdentity?.endsWith(":assistant") ? { client: "assistant" } : {}),
+      },
+    };
+  }
+
+  rememberPerformanceLease(body, entry, lease, host) {
+    if (!entry || this.performanceStore?.recordingId !== entry.recordingId) return;
+    const tab = host.turnTabs?.get(lease.tabId);
+    entry.identity.tabId = lease.tabId;
+    entry.identity.profileId = tab?.profileId || entry.identity.profileId;
+    entry.identity.providerId = tab?.provider || entry.identity.providerId;
+    entry.allocation = lease.reused ? "retained" : "cold";
+    entry.acquisitionTimings = lease.performanceTimings;
+    entry.acquireMs = performance.now() - entry.startedAt;
+    this.performanceTurns.set(this.performanceTurnKey(body), entry);
+    while (this.performanceTurns.size > 1024) {
+      this.performanceTurns.delete(this.performanceTurns.keys().next().value);
+    }
+  }
+
+  finishPerformanceTurn(entry, status, metadata = {}) {
+    if (!entry) return;
+    try {
+      this.performanceStore?.recordTurn(entry.recordingId, {
+        ...entry.identity,
+        modelId: metadata.modelId,
+        ...(typeof metadata.reusedCdp === "boolean" ? { reusedCdp: metadata.reusedCdp } : {}),
+        timestamp: Date.now(),
+        status,
+        allocation: entry.allocation || "unknown",
+        timings: {
+          ...(metadata.timings && typeof metadata.timings === "object" ? metadata.timings : {}),
+          ...(entry.acquisitionTimings || {}),
+          acquireMs: entry.acquireMs ?? performance.now() - entry.startedAt,
+          totalMs: performance.now() - entry.startedAt,
+        },
+      });
+    } catch {
+      // Thu thập metric không được ảnh hưởng tới kết quả browser turn.
     }
   }
 
@@ -217,6 +281,7 @@ class BrowserControlServer {
         }
       }
       if (request.url === "/v1/turn/start") {
+        const performanceEntry = this.beginPerformanceTurn(body);
         const acquisition = new AbortController();
         const onClose = () => {
           if (!response.writableFinished) acquisition.abort(new Error("Browser turn acquisition caller disconnected"));
@@ -256,10 +321,23 @@ class BrowserControlServer {
               ? await host.beginTurn(...baseArguments, acquisition.signal)
               : await host.beginTurn(...baseArguments, body.provider, acquisition.signal);
           }
+          this.rememberPerformanceLease(body, performanceEntry, lease, host);
+        } catch (error) {
+          this.finishPerformanceTurn(
+            performanceEntry,
+            acquisition.signal.aborted || error?.code === "turn_cancelled" ? "aborted" : "failed",
+          );
+          throw error;
         } finally {
           response.off("close", onClose);
         }
-        writeJson(response, 200, { ok: true, ...lease });
+        writeJson(response, 200, {
+          ok: true,
+          ...lease,
+          ...(performanceEntry && this.performanceStore?.recordingId === performanceEntry.recordingId
+            ? { performanceRecordingId: performanceEntry.recordingId }
+            : {}),
+        });
         return;
       } else if (request.url === "/v1/turn/heartbeat") {
         host.heartbeatTurn(body.traceId, body.helperPid, body.refreshViewport === true);
@@ -280,6 +358,14 @@ class BrowserControlServer {
         const release = body.conversationId === undefined
           ? await host.endTurn(...endArguments)
           : await host.endTurn(...endArguments, body.conversationId);
+        const performanceKey = this.performanceTurnKey(body);
+        const performanceEntry = this.performanceTurns.get(performanceKey);
+        this.performanceTurns.delete(performanceKey);
+        this.finishPerformanceTurn(
+          performanceEntry,
+          release?.cancelledByUser ? "aborted" : release?.authenticationRequired ? "failed" : body.status,
+          body.performance && typeof body.performance === "object" ? body.performance : {},
+        );
         writeJson(response, 200, { ok: true, ...release });
         return;
       }
@@ -301,6 +387,7 @@ class BrowserControlServer {
   }
 
   async close() {
+    this.performanceTurns.clear();
     if (!this.server.listening) return;
     await new Promise((resolve, reject) => {
       this.server.close((error) => error ? reject(error) : resolve());

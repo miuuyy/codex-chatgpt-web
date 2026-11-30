@@ -62,6 +62,7 @@ class IpcRouter {
       personalizationStore,
       skillsStore,
       usageStore,
+      performanceStore,
       modelsStore,
       limitsStore,
       syncFailoverSettings,
@@ -463,6 +464,18 @@ class IpcRouter {
         throw new Error(errorMessage);
       }
       return { ok: true, path: allowedPath };
+    });
+    handle("launcher:performance-get", (_event, sessionId) => {
+      if (!performanceStore) throw new Error("Performance store is unavailable");
+      return performanceStore.snapshot(typeof sessionId === "string" ? sessionId : null);
+    });
+    handle("launcher:performance-start", (_event, name) => {
+      if (!performanceStore) throw new Error("Performance store is unavailable");
+      return performanceStore.start(typeof name === "string" ? name : "");
+    });
+    handle("launcher:performance-stop", () => {
+      if (!performanceStore) throw new Error("Performance store is unavailable");
+      return performanceStore.stop();
     });
     handle("launcher:usage-get", (_event, range) => {
       if (!usageStore) throw new Error("Usage store is unavailable");

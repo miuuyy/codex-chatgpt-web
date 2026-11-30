@@ -46,6 +46,9 @@ const { writePrivateFileAtomic } = require("./infra/atomic-file.cjs");
 const { createPersonalizationStore } = require("./infra/personalization-store.cjs");
 const { createSkillsStore } = require("./infra/skills-store.cjs");
 const { createUsageStore } = require("./infra/usage-store.cjs");
+const { PerformanceStore } = require("./infra/performance-store.cjs");
+const { PerformanceResourceCollector } = require("./infra/performance-resource-collector.cjs");
+const { MAX_BROWSER_TABS } = require("./browser/turn-tab-manager.cjs");
 const { createModelsStore } = require("./infra/models-store.cjs");
 const { createLimitsStore } = require("./infra/limits-store.cjs");
 const { embeddedRuntimeInvocation, runtimeBundlePaths } = require("./runtime/runtime-command.cjs");
@@ -92,6 +95,7 @@ let mainWindowReadyToShow = false;
 let mainWindowShowRequested = false;
 let startupFailed = false;
 let browserHost = null;
+let performanceStore = null;
 let runtimeHost = null;
 // Renderer actions can arrive as soon as loadRenderer starts, before startup has acquired any
 // runtime operation lock. Keep setup/settings behind startup and its recovery as one boundary.
@@ -290,6 +294,7 @@ async function requestQuit() {
     await runtimeSupervisor?.shutdown({ cancelActiveTurns: true, force: true });
     catalogMonitor?.stop();
     quitting = true;
+    await performanceStore?.close();
     await browserHost?.persistSession();
     browserHost?.destroy();
     await browserControl?.close();
@@ -444,6 +449,15 @@ async function start() {
   const logger = createLogger({
     filePath: path.join(app.getPath("logs"), "launcher.jsonl"),
   });
+  const performanceCollector = new PerformanceResourceCollector({
+    app,
+    getBrowserHost: () => browserHost,
+    maxTabs: MAX_BROWSER_TABS,
+  });
+  performanceStore = new PerformanceStore(
+    path.join(CORE_HOME, "performance-history.json"),
+    { collectSample: () => performanceCollector.collect(), logger },
+  );
   const startHidden = process.argv.includes("--hidden") && stateStore.read().onboardingComplete;
   const launcherSmokeTest = process.argv.includes("--launcher-smoke-test");
   nativeTheme.themeSource = "system";
@@ -542,6 +556,7 @@ async function start() {
       path.join(CORE_HOME, "usage-settings.json"),
       path.join(CORE_HOME, "usage-history.jsonl"),
     ),
+    performanceStore,
     modelsStore: createModelsStore(
       path.join(CORE_HOME, "models.json"),
       () => runtimeHost?.runtimeConfigSnapshot?.()?.config ?? null,
@@ -606,6 +621,7 @@ async function start() {
     getBrowserHost: () => browserHost,
     getPreferences: () => syncPrefs(stateStore, runtimeHost.runtimeConfigSnapshot().config),
     providerRegistry,
+    performanceStore,
   }).start();
   runtimeSupervisor = new RuntimeSupervisor({
     app,
@@ -663,6 +679,7 @@ async function start() {
   });
   browserHost = new BrowserHost({
     window: mainWindow,
+    performanceStore,
     descriptorPath: BROWSER_DESCRIPTOR_PATH,
     cdpPort,
     control: browserControl.descriptor(),
@@ -977,6 +994,7 @@ void start().catch(async (error) => {
     // Browser bootstrap can fail before the renderer is loaded. Keep the error reachable
     // through the existing instance, and release browser resources before a user retry.
     const cleanupErrors = [];
+    try { await performanceStore?.close(); } catch (caught) { cleanupErrors.push(String(caught)); }
     try { browserHost?.destroy(); } catch (caught) { cleanupErrors.push(String(caught)); }
     try { await browserControl?.close(); } catch (caught) { cleanupErrors.push(String(caught)); }
     if (process.argv.includes("--launcher-smoke-test")) return;

@@ -2,7 +2,85 @@ import languages from "../electron/languages.json";
 
 export type Language = keyof typeof languages;
 export type LauncherProfile = "production" | "development";
-export type Surface = "browser" | "setup" | "models" | "settings" | "personalization" | "skills" | "usage";
+export type Surface = "browser" | "setup" | "models" | "settings" | "personalization" | "skills" | "usage" | "performance";
+
+export interface PerformanceResourceSample {
+  timestamp: number;
+  cpuPercent?: number;
+  workingSetKb?: number;
+  rendererWorkingSetKb?: number;
+  processCount?: number;
+  rendererCount?: number;
+  runningTabs?: number;
+  retainedTabs?: number;
+  warmTabs?: number;
+  preloadedTabs?: number;
+  primaryViews?: number;
+  pendingKeyWaiters?: number;
+  pendingSlotWaiters?: number;
+  maxTabs?: number;
+}
+
+export interface PerformanceTurnRecord {
+  timestamp: number;
+  traceId: string;
+  providerId: string;
+  profileId?: string;
+  modelId?: string;
+  tabId?: string;
+  client?: "codex" | "assistant" | "raw" | "other";
+  status?: "completed" | "failed" | "aborted";
+  allocation?: "cold" | "retained" | "preloaded" | "local" | "unknown";
+  attempt?: number;
+  reusedCdp?: boolean;
+  timings: Record<string, number | undefined>;
+}
+
+export interface PerformanceTabEvent {
+  timestamp: number;
+  event: string;
+  traceId?: string;
+  providerId?: string;
+  profileId?: string;
+  tabId?: string;
+  warm?: boolean;
+  timings: Record<string, number | undefined>;
+}
+
+export interface PerformanceDroppedRecords {
+  samples: number;
+  turns: number;
+  tabEvents: number;
+}
+
+export interface PerformanceSessionIdentity {
+  id: string;
+  name: string;
+  startedAt: number;
+  endedAt: number | null;
+  interrupted: boolean;
+  dropped: PerformanceDroppedRecords;
+}
+
+export interface PerformanceSessionSummary extends PerformanceSessionIdentity {
+  sampleCount: number;
+  turnCount: number;
+  tabEventCount: number;
+}
+
+export interface PerformanceSession extends PerformanceSessionIdentity {
+  samples: PerformanceResourceSample[];
+  turns: PerformanceTurnRecord[];
+  tabEvents: PerformanceTabEvent[];
+}
+
+export interface PerformanceSnapshot {
+  recordingId: string | null;
+  storageError: boolean;
+  sampleIntervalMs: number;
+  sessions: PerformanceSessionSummary[];
+  selected: PerformanceSession | null;
+}
 
 export type UsageRange = "today" | "7d" | "30d" | "all";
 export type TokenSourceKind = "ai-studio-dom" | "tiktoken";
@@ -547,6 +625,9 @@ export interface LauncherApi {
   pickSkillDirectory(): Promise<{ cancelled: boolean; path: string | null }>;
   openSkillDirectory(targetPath: string): Promise<{ ok: boolean; path: string }>;
   getUsage(range?: UsageRange): Promise<UsageStatePayload>;
+  getPerformance(sessionId?: string): Promise<PerformanceSnapshot>;
+  startPerformanceRecording(name?: string): Promise<PerformanceSnapshot>;
+  stopPerformanceRecording(): Promise<PerformanceSnapshot>;
   saveUsageSettings(settings: UsageSettings, range?: UsageRange): Promise<UsageStatePayload>;
   clearUsageHistory(range?: UsageRange): Promise<UsageStatePayload>;
   getModels(): Promise<ManagedModelsSnapshot>;

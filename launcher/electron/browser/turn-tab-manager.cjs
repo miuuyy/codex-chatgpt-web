@@ -349,6 +349,23 @@ class TurnTabManager {
     }
   }
 
+  recordPerformanceTab(event, tab, timings = undefined, warm = tab?.warmGraceActive === true) {
+    try {
+      this.host.performanceStore?.recordTab({
+        event,
+        timestamp: Date.now(),
+        tabId: tab.id,
+        traceId: tab.traceId,
+        providerId: tab.provider,
+        profileId: tab.profileId,
+        warm,
+        timings,
+      });
+    } catch {
+      // Metrics must not affect browser lifecycle.
+    }
+  }
+
   async createTurnTab(traceId, helperPid, conversationKey, connectorIdentity, signal, providerId = this.host?.provider || "m365", initialUrl = null, profileId = null) {
     signal?.throwIfAborted();
     await this._waitAiStudioReopenCooldown(providerId, traceId, signal);
@@ -426,6 +443,7 @@ class TurnTabManager {
       lastHeartbeatAt: Date.now(),
     };
     this.turnTabs.set(id, tab);
+    this.recordPerformanceTab("created", tab);
     this.syncPowerSaveBlocker();
     if (!this.host.backgroundWorkerHost) {
       this.host.window.contentView.addChildView(view);
@@ -443,6 +461,7 @@ class TurnTabManager {
   }
 
   async initializeTurnTab(tab, signal) {
+    const initializationStartedAt = performance.now();
     const providerObj = this.resolveProvider(tab.provider);
     let onAbort;
     const aborted = new Promise((_, reject) => {
@@ -469,6 +488,7 @@ class TurnTabManager {
           const retryable = message.includes("Browser idle document did not commit within")
             || (Boolean(urlMatcher) && (message.includes("ERR_ABORTED") || message.includes("(-3)")));
           if (!retryable || contents.isDestroyed()) throw error;
+          this.recordPerformanceTab("initialization_retry", tab);
           this.host.logger.warn("browser.tab_initialization_retry", {
             tabId: tab.id,
             traceId: tab.traceId,
@@ -492,7 +512,11 @@ class TurnTabManager {
       })(), aborted]);
       signal?.throwIfAborted();
       tab.initializingSurface = false;
+      tab.performancePageLoadMs = performance.now() - initializationStartedAt;
     } catch (error) {
+      this.recordPerformanceTab("initialization_failed", tab, {
+        pageLoadMs: performance.now() - initializationStartedAt,
+      });
       const message = error instanceof Error ? error.message : String(error);
       this.host.logger.error("browser.tab_initialization_failed", {
         tabId: tab.id,
@@ -632,6 +656,7 @@ class TurnTabManager {
       if (contents && !contents.isDestroyed?.()) {
         contents.setBackgroundThrottling?.(true);
       }
+      this.recordPerformanceTab("throttled", tab);
       this.host.syncViewVisibility?.();
     };
     if (!Number.isFinite(this.warmThrottleGraceMs) || this.warmThrottleGraceMs <= 0) {
@@ -708,6 +733,7 @@ class TurnTabManager {
 
   removeTurnTab(tab, abortRunning) {
     if (!this.turnTabs.has(tab.id)) return;
+    this.recordPerformanceTab("removed", tab);
     this.turnTabs.delete(tab.id);
     this.clearWarmThrottleTimer(tab);
     const closedDueToFailure = abortRunning === true
@@ -881,6 +907,8 @@ class TurnTabManager {
     const activeProfileId = this.resolveTargetProfileId(providerObj, profileId);
     const waitDeadline = this.slotWaitTimeoutMs > 0 ? Date.now() + this.slotWaitTimeoutMs : 0;
     const sameKeyWaitDeadline = this.sameKeyWaitTimeoutMs > 0 ? Date.now() + this.sameKeyWaitTimeoutMs : 0;
+    let sameKeyWaitMs = 0;
+    let slotWaitMs = 0;
 
     while (true) {
       signal?.throwIfAborted();
@@ -924,6 +952,7 @@ class TurnTabManager {
       const existing = sameTrace?.status === "running" ? sameTrace : exactRetained;
       if (existing) {
         const reused = existing.status === "ready";
+        const wasWarm = existing.warmGraceActive === true;
         if (existing.status === "running" && existing.helperPid !== helperPid) {
           if (processRunning(existing.helperPid)) {
             throw new Error(`Browser turn ${traceId} is owned by another helper process`);
@@ -960,10 +989,19 @@ class TurnTabManager {
         this.host.publishState?.(this.host.snapshot());
         this.host.writeDescriptor();
         const targetId = this._readTargetId(existing);
+        if (reused) {
+          this.recordPerformanceTab("reused", existing, {
+            sameKeyWaitMs,
+            slotWaitMs,
+          }, wasWarm);
+        }
         return {
           surfaceId: existing.surfaceId,
           tabId: existing.id,
           reused,
+          ...(this.host.performanceStore?.recordingId
+            ? { performanceTimings: { sameKeyWaitMs, slotWaitMs } }
+            : {}),
           connectorBound: existing.connectorBound === true,
           ...(existing.conversationId ? { conversationId: existing.conversationId } : {}),
           ...(targetId ? { targetId } : {}),
@@ -988,6 +1026,7 @@ class TurnTabManager {
           activeTabId: runningSameKey.id,
           remainingWaitMs: remainingSameKeyWaitMs,
         });
+        const keyWaitStartedAt = performance.now();
         try {
           await this.scheduler.waitForKey({
             providerId,
@@ -999,6 +1038,8 @@ class TurnTabManager {
           continue;
         } catch (error) {
           if (!(error instanceof TurnTabWaitTimeoutError)) throw error;
+        } finally {
+          sameKeyWaitMs += performance.now() - keyWaitStartedAt;
         }
       }
 
@@ -1015,6 +1056,7 @@ class TurnTabManager {
           tabCount: this.turnTabs.size,
           remainingWaitMs,
         });
+        const slotWaitStartedAt = performance.now();
         try {
           await this.scheduler.waitForSlot({
             providerId,
@@ -1024,6 +1066,8 @@ class TurnTabManager {
           continue;
         } catch (error) {
           if (!(error instanceof TurnTabWaitTimeoutError)) throw error;
+        } finally {
+          slotWaitMs += performance.now() - slotWaitStartedAt;
         }
       }
 
@@ -1060,7 +1104,9 @@ class TurnTabManager {
     } else if (typeof initialUrl === "string" && initialUrl.trim()) {
       createTabArgs.push(initialUrl);
     }
+    const allocationStartedAt = performance.now();
     const tab = await createTab.call(this.host, ...createTabArgs);
+    const tabAllocationMs = performance.now() - allocationStartedAt;
     this.host.homeSurfaceOpen = false;
     if (this._shouldSelectTabOnBegin(tab, reveal)) {
       this.host.selectedTabId = tab.id;
@@ -1076,6 +1122,16 @@ class TurnTabManager {
       surfaceId: tab.surfaceId,
       tabId: tab.id,
       reused: false,
+      ...(this.host.performanceStore?.recordingId ? {
+        performanceTimings: {
+          sameKeyWaitMs,
+          slotWaitMs,
+          tabAllocationMs,
+          ...(Number.isFinite(tab.performancePageLoadMs)
+            ? { pageLoadMs: tab.performancePageLoadMs }
+            : {}),
+        },
+      } : {}),
       connectorBound: tab.connectorBound === true,
       ...(tab.conversationId ? { conversationId: tab.conversationId } : {}),
       ...(targetId ? { targetId } : {}),
@@ -1139,6 +1195,7 @@ class TurnTabManager {
       tab.connectorBound = effectiveConnectorBound;
       tab.lastHeartbeatAt = Date.now();
       this.scheduleWarmThrottle(tab);
+      this.recordPerformanceTab("retained", tab);
       if (isAssistantTab(tab)) {
         this.trimAssistantRetainedTabs(tab.id);
       }

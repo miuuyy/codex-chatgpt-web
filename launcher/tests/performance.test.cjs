@@ -1,0 +1,238 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
+const os = require("node:os");
+const path = require("node:path");
+const {
+  PerformanceStore,
+  MAX_TURNS,
+} = require("../electron/infra/performance-store.cjs");
+const {
+  PerformanceResourceCollector,
+} = require("../electron/infra/performance-resource-collector.cjs");
+const {
+  BrowserControlServer,
+} = require("../electron/browser/control-server.cjs");
+
+async function createStore(t, options = {}) {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "launcher-performance-"));
+  const filePath = path.join(directory, "history.json");
+  const store = new PerformanceStore(filePath, options);
+  t.after(async () => {
+    await store.close();
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  await store.ready;
+  return { store, filePath };
+}
+
+test("PerformanceStore chỉ thu thập dữ liệu trong recording và lưu lịch sử an toàn", async t => {
+  const { store, filePath } = await createStore(t, {
+    collectSample: () => ({
+      cpuPercent: 12.5,
+      workingSetKb: 102400,
+      prompt: "PRIVATE_PROMPT",
+    }),
+  });
+
+  assert.equal(store.recordTurn("inactive", { traceId: "trace-1" }), false);
+  assert.equal(store.recordTab({ event: "created" }), false);
+  assert.equal((await store.snapshot()).selected, null);
+
+  const started = await store.start("Baseline");
+  const id = started.recordingId;
+  assert.ok(id);
+  assert.equal(started.selected.name, "Baseline");
+  assert.equal(started.selected.samples[0].cpuPercent, 12.5);
+  assert.equal((await store.start("Duplicate start")).recordingId, id);
+
+  assert.equal(store.recordTurn(id, {
+    traceId: "trace-1",
+    providerId: "chatgpt",
+    status: "completed",
+    allocation: "cold",
+    prompt: "PRIVATE_PROMPT",
+    response: "PRIVATE_RESPONSE",
+    timings: { acquireMs: 250, totalMs: 3000, unknownMs: 42, navigationMs: -1 },
+  }), true);
+  assert.equal(store.recordTab({
+    event: "created",
+    tabId: "tab-1",
+    url: "PRIVATE_URL",
+  }), true);
+
+  const stopped = await store.stop();
+  assert.equal(stopped.recordingId, null);
+  assert.ok(stopped.selected.endedAt);
+  assert.deepEqual(stopped.selected.turns[0].timings, {
+    acquireMs: 250,
+    totalMs: 3000,
+  });
+  const persisted = await fs.readFile(filePath, "utf8");
+  assert.doesNotMatch(persisted, /PRIVATE_|unknownMs/);
+
+  const restored = new PerformanceStore(filePath);
+  const restoredState = await restored.snapshot();
+  assert.equal(restoredState.recordingId, null);
+  assert.equal(restoredState.selected.id, id);
+  assert.equal(restoredState.selected.turns.length, 1);
+  assert.equal(restoredState.selected.tabEvents.length, 1);
+  await restored.close();
+
+  const next = await store.start("Second baseline");
+  assert.notEqual(next.recordingId, id);
+  assert.equal(store.recordTurn(id, {
+    traceId: "old-turn",
+    providerId: "chatgpt",
+  }), false);
+  assert.equal((await store.snapshot(id)).selected.turns.length, 1);
+});
+
+test("PerformanceStore giới hạn số lượng turn và báo số bản ghi bị loại bỏ", async t => {
+  const { store } = await createStore(t);
+  const { recordingId } = await store.start();
+  for (let i = 0; i < MAX_TURNS + 3; i++) {
+    store.recordTurn(recordingId, {
+      traceId: `trace-${i}`,
+      providerId: "chatgpt",
+      timings: { totalMs: i },
+    });
+  }
+  const { selected } = await store.snapshot();
+  assert.equal(selected.turns.length, MAX_TURNS);
+  assert.equal(selected.dropped.turns, 3);
+  assert.equal(selected.turns[0].traceId, "trace-3");
+});
+
+test("PerformanceStore khôi phục phiên bị gián đoạn mà không tự bật recording", async t => {
+  const { filePath } = await createStore(t);
+  await fs.writeFile(filePath, JSON.stringify({
+    version: 1,
+    sessions: [{
+      id: "interrupted",
+      name: "Interrupted",
+      startedAt: Date.now() - 1000,
+      endedAt: null,
+      samples: [],
+      turns: [],
+      tabEvents: [],
+    }],
+  }));
+  const restored = new PerformanceStore(filePath);
+  const state = await restored.snapshot();
+  assert.equal(state.recordingId, null);
+  assert.equal(state.selected.interrupted, true);
+  assert.ok(state.selected.endedAt);
+  await restored.close();
+});
+
+test("PerformanceResourceCollector tổng hợp Electron metrics và trạng thái tab", () => {
+  const collector = new PerformanceResourceCollector({
+    app: {
+      getAppMetrics: () => [
+        { type: "Browser", cpu: { percentCPUUsage: 5 }, memory: { workingSetSize: 100 } },
+        { type: "Tab", cpu: { percentCPUUsage: 10 }, memory: { workingSetSize: 200 } },
+      ],
+    },
+    getBrowserHost: () => ({
+      turnTabs: new Map([
+        ["running", { status: "running" }],
+        ["warm", { status: "ready", warmGraceActive: true }],
+        ["idle", { status: "ready", warmGraceActive: false }],
+      ]),
+      turnTabManager: {
+        scheduler: {
+          keyWaiters: new Map([["key", [{}, {}]]]),
+          pendingSlotCount: () => 3,
+        },
+      },
+      primaryViewManager: { values: () => [{}] },
+    }),
+    maxTabs: 10,
+  });
+  const { timestamp, ...sample } = collector.collect();
+  assert.ok(Number.isFinite(timestamp));
+  assert.deepEqual(sample, {
+    processCount: 2,
+    rendererCount: 1,
+    cpuPercent: 15,
+    workingSetKb: 300,
+    rendererWorkingSetKb: 200,
+    runningTabs: 1,
+    retainedTabs: 2,
+    warmTabs: 1,
+    preloadedTabs: 0,
+    primaryViews: 1,
+    pendingKeyWaiters: 2,
+    pendingSlotWaiters: 3,
+    maxTabs: 10,
+  });
+});
+
+test("BrowserControlServer chỉ ghi timing của lease được bắt đầu trong recording", async t => {
+  const { store } = await createStore(t);
+  const host = {
+    browserInteractionMode: () => "automatic",
+    turnTabs: new Map([["tab-1", { provider: "chatgpt", profileId: "default" }]]),
+    beginTurn: async () => ({
+      surfaceId: "launcher_surface_id_0123456789AB",
+      tabId: "tab-1",
+      reused: false,
+      connectorBound: false,
+      performanceTimings: { slotWaitMs: 12, pageLoadMs: 50 },
+    }),
+    endTurn: async () => ({ cancelledByUser: false }),
+  };
+  const server = await new BrowserControlServer({
+    logger: { info() {}, warn() {}, error() {} },
+    getBrowserHost: () => host,
+    getPreferences: () => ({}),
+    performanceStore: store,
+  }).start();
+  t.after(() => server.close());
+  const { endpoint, token } = server.descriptor();
+  const request = async (phase, traceId, extra = {}, authorized = true) => {
+    const response = await fetch(`${endpoint}/v1/turn/${phase}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(authorized ? { authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ traceId, helperPid: process.pid, ...extra }),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+
+  const inactive = await request("start", "inactive-turn");
+  assert.equal(inactive.status, 200);
+  assert.equal(inactive.body.performanceRecordingId, undefined);
+  const { recordingId } = await store.start();
+  const denied = await request("start", "denied-turn", {}, false);
+  assert.equal(denied.status, 401);
+  await request("end", "inactive-turn", { status: "completed" });
+
+  const start = await request("start", "recorded-turn");
+  assert.equal(start.status, 200);
+  assert.equal(start.body.performanceRecordingId, recordingId);
+  const end = await request("end", "recorded-turn", {
+    status: "completed",
+    performance: {
+      modelId: "gpt-6.2",
+      reusedCdp: true,
+      timings: { navigationMs: 20, acquireMs: 999999 },
+    },
+  });
+  assert.equal(end.status, 200);
+  const { selected } = await store.snapshot();
+  assert.equal(selected.turns.length, 1);
+  const turn = selected.turns[0];
+  assert.equal(turn.traceId, "recorded-turn");
+  assert.equal(turn.providerId, "chatgpt");
+  assert.equal(turn.modelId, "gpt-6.2");
+  assert.equal(turn.reusedCdp, true);
+  assert.equal(turn.timings.slotWaitMs, 12);
+  assert.equal(turn.timings.pageLoadMs, 50);
+  assert.equal(turn.timings.navigationMs, 20);
+  assert.notEqual(turn.timings.acquireMs, 999999);
+  assert.ok(turn.timings.totalMs >= turn.timings.acquireMs);
+});
