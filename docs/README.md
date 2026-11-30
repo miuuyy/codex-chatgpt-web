@@ -29,6 +29,7 @@ Tài liệu kiến trúc không được tự nhận là nguồn sự thật cao
 | [Hướng dẫn Web adapter](adding-new-web-adapter-guide.md) | Mở rộng provider | Current, verify | Kiểm tra bằng contract hiện tại |
 | [Build Windows](build-windows.md) | Build launcher trên Windows | Review required | Chạy lại trên môi trường sạch |
 | [Performance Metrics – P8](performance-metrics.md) | Recording, resource metrics, tab lifecycle, turn timing và baseline benchmark | Review required | Kiểm thử UI thực tế và thu thập baseline trước khi tối ưu allocation |
+| [Phase 5 – New Conversation First](phase-5-new-conversation-first.md) | Thiết kế Fresh Surface Pool dùng chung cho toàn bộ adapter, adaptive retention và tối ưu conversation mới | Draft | Thực hiện Phase 5.0, xác minh baseline và contract trước khi triển khai |
 | troubleshooting/README.md | Chỉ mục lỗi đã xử lý | Current | Cập nhật sau mỗi bug fix |
 
 ## Tài liệu lịch sử đã loại bỏ
