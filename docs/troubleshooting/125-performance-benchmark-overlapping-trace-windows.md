@@ -72,4 +72,30 @@ Không nới lỏng document guard để đạt hit rate 100%.
 - Recording gốc: `output/performance/1796024272938-3a2d58b7/B03-3bc50b7c-4320-4205-afae-303eb90c551f.json`
 - Offline revalidation: `output/performance/1796024272938-3a2d58b7/B03-3bc50b7c-4320-4205-afae-303eb90c551f-revalidated.json`
 
-Offline revalidation không phải một lần chạy benchmark mới. Chưa xác nhận B04.
+Offline revalidation không phải một lần chạy benchmark B03 mới.
+
+## Nghiệm thu bổ sung B04 ngày 30/11/2026
+
+Evaluator đã sửa được kiểm chứng live trên commit `fed1693`.
+
+### Lần chạy thứ nhất — INVALID đúng kỳ vọng
+
+- 3/3 CLI invocation trả lời chính xác nhưng có 4 browser turns, gồm 1 failed seed và 3 completed turns.
+- Seed đầu tiên thất bại với lỗi `Composer trống trước khi bấm nút Send`, sau đó CLI retry trên tab mới.
+- Evaluator từ chối nghiệm thu vì seed không tương ứng duy nhất với một completed browser turn.
+- Không có foreign turn; đây không phải lỗi correlation chồng lấn.
+- Giữ nguyên tiêu chí validation, không bỏ qua failed browser turn.
+
+### Lần chạy thứ hai — LIVE PASS
+
+- `valid: true`, `reasons: []`.
+- 3/3 CLI invocation exact reply.
+- 3 matched turns, 3 completed turns, 0 unattributed turn.
+- Cùng thread và cùng tab trong toàn bộ benchmark.
+- Throttled event được xác nhận giữa warm control và resume.
+- Resource metrics usable: true, 98 samples.
+- Cache hit sau throttling: model selection 55.08 ms.
+
+Report: `output/performance/1796026582218-7d6bbba3/B04-557681e3-7b13-4909-bfa3-a8a33ab56183.json`.
+
+Kết luận: evaluator mới đã xử lý đúng cả recording hợp lệ lẫn recording có seed thất bại. B04 được nghiệm thu live; B03 vẫn là kết quả offline revalidation. Tiếp tục B05 để kiểm chứng correlation giữa các invocation đồng thời thuộc nhiều thread độc lập.

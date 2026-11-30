@@ -121,11 +121,37 @@ Recording ban đầu báo invalid do lỗi cửa sổ correlation của benchmar
 
 Chi tiết tại [Troubleshooting 125](./125-performance-benchmark-overlapping-trace-windows.md).
 
-### 5.2. Các giới hạn còn lại
+### 5.2. Nghiệm thu B04 ngày 30/11/2026
+
+Lần chạy thứ hai trên commit `fed1693` đạt LIVE PASS:
+
+- 3/3 CLI invocation exact reply.
+- 3/3 browser turn hoàn thành, không retry và không có foreign turn.
+- Cùng tab `YaRQIpoUGVChWI4p` trong toàn bộ benchmark.
+- Throttled event xuất hiện khoảng 90 giây sau warm retain.
+- Resume sau throttling sử dụng cùng tab, nhưng không tái sử dụng kết nối CDP.
+- Document capability cache HIT và commit thành công sau CDP reconnect.
+
+| Metric | Cold | Warm control | After throttling |
+| --- | ---: | ---: | ---: |
+| Acquire (ms) | 2608.82 | 8.04 | 9.98 |
+| Model selection (ms) | 3892.59 | 417.59 | 55.08 |
+| Provider preparation (ms) | 5026.18 | 488.60 | 210.74 |
+| Total (ms) | 27613.64 | 13402.03 | 15245.78 |
+| Cache | MISS | MISS | HIT |
+| Cache committed | false | true | true |
+
+Report: `output/performance/1796026582218-7d6bbba3/B04-557681e3-7b13-4909-bfa3-a8a33ab56183.json`.
+
+B04 lần đầu invalid do composer trống ở seed, CLI retry thành công trên tab mới. Tuy nhiên, cache sau throttling vẫn hit với model selection 37.87 ms. Lỗi composer không tái diễn trong lần chạy thứ hai và chưa được xác định nguyên nhân gốc.
+
+### 5.3. Các giới hạn còn lại
 
 - Cold turn arm thành công nhưng chưa commit được cache.
 - Retained đầu tiên miss do document guard rejected; nguyên nhân cụ thể chưa được xác minh.
 - Một trong chín cache hit có model-selection latency vượt mục tiêu 50 ms (70.51 ms).
-- Chưa nghiệm thu B04 và chưa có lần chạy B03 mới bằng evaluator đã sửa.
+- B04 đã nghiệm thu live; chưa có lần chạy B03 mới bằng evaluator đã sửa.
+- B04 cache hit sau throttling đạt 55.08 ms, vẫn vượt mục tiêu 50 ms.
+- Composer insertion reliability cần được theo dõi riêng.
 
-Giữ nguyên document guard và các điều kiện an toàn. Tiếp tục nghiệm thu B04, không tuyên bố cache hit 100% hoặc tất cả cache hit dưới 50 ms.
+Giữ nguyên document guard và các điều kiện an toàn. Chốt nghiệm thu Phase 3 trong phạm vi GPT-6.2 retained/throttled reuse, tiếp tục B05 concurrency. Không tuyên bố cache hit 100% hoặc tất cả cache hit dưới 50 ms.

@@ -1,8 +1,8 @@
 # Performance Metrics – P8
 
-> **Status:** Review required – implementation và automated tests đã kiểm tra, chờ UI E2E và baseline thực tế.
+> **Status:** Phase 3 đã nghiệm thu phạm vi ChatGPT GPT-6.2 retained/throttled reuse; B03 offline revalidation PASS, B04 live PASS. Chưa nghiệm thu toàn bộ benchmark suite và UI E2E.
 > **Last verified:** 2026-11-30
-> **Verified against:** Working tree `feature/performance-metrics`, base commit `eaa39cd`.
+> **Verified against:** Branch `feature/performance-metrics`, commit `fed1693` cho kết quả Phase 3; các kết quả P8 ban đầu được giữ lại làm lịch sử.
 > **Source of truth:** `PerformanceStore`, `PerformanceResourceCollector`, `BrowserControlServer`, `TurnTabManager`, `PerformanceTurnContext`, `PerformanceSurface` và các automated tests tương ứng.
 
 ## 1. Mục tiêu
@@ -163,7 +163,91 @@ Recording dbb33146-eef1-4279-a062-42245ae59474:
 
 Report: output/performance/1796013701746-55096b09/B03-dbb33146-eef1-4279-a062-42245ae59474.json.
 
-Kết luận: Runner đã kiểm chứng lifecycle và phát hiện recording không hợp lệ. Cần xử lý Model Picker Timeout và cô lập workload trước khi chạy toàn bộ benchmark suite. B01, B02B, B04, B05 và B06 chưa được kiểm chứng live bằng runner.
+Kết luận tại thời điểm recording ban đầu: Runner đã kiểm chứng lifecycle và phát hiện recording không hợp lệ. Các kết quả nghiệm thu tiếp theo được cập nhật bên dưới.
+
+### Nghiệm thu Phase 3 — 30/11/2026
+
+Phạm vi: GPT-6.2, reasoning low, cùng conversation, document capability cache, verified CDP fallback và telemetry.
+
+| Hạng mục | Kết quả |
+| --- | --- |
+| Phase 1: Document capability cache | PASS |
+| Phase 2: Verified CDP fallback | PASS |
+| Phase 3A/B: Picker recovery và telemetry | PASS |
+| Phase 3C: Power menu effort control | Live probe PASS |
+| Regression tests sau sửa evaluator | 60 PASS, 0 FAIL, 307 assertions |
+| TypeScript typecheck | PASS |
+| B03 | PASS qua offline revalidation |
+| B04 | Live PASS |
+| B05 | Chưa nghiệm thu |
+| B01, B02B, B06 | Chưa nghiệm thu live bằng runner |
+
+#### B03 — Retained reuse
+
+- 11/11 CLI invocation trả lời chính xác; 11 completed browser turns, không có foreign turn.
+- 10/10 retained turns dùng cùng tab; 9/10 cache hit; 10/10 commit thành công.
+- Median retained acquire: 9.66 ms; model selection: 29.37 ms; provider preparation: 102.47 ms; total: 9267.40 ms.
+- Recording gốc invalid do evaluator dùng các cửa sổ correlation chồng lấn. Offline revalidation trên dữ liệu gốc đạt valid=true.
+- Chưa chạy lại B03 bằng evaluator mới.
+- Chi tiết: [Troubleshooting 125](troubleshooting/125-performance-benchmark-overlapping-trace-windows.md).
+
+#### B04 — Resume sau throttling
+
+Recording `557681e3-7b13-4909-bfa3-a8a33ab56183`: valid=true, 3/3 CLI invocation exact reply, 3/3 completed browser turns, 0 foreign turn, không có execution/cleanup failure.
+
+Cả ba lượt dùng tab `YaRQIpoUGVChWI4p`. Throttled event xuất hiện khoảng 90 giây sau lần retain của warm control. Resume sau khoảng 105.5 giây kể từ khi warm-control invocation kết thúc, tái sử dụng đúng tab nhưng tạo lại kết nối CDP.
+
+| Metric (ms) | Cold | Warm control | After throttling |
+| --- | ---: | ---: | ---: |
+| Acquire | 2608.82 | 8.04 | 9.98 |
+| CDP connection | 790.96 | 2.08 | 422.28 |
+| Model selection | 3892.59 | 417.59 | 55.08 |
+| Provider preparation | 5026.18 | 488.60 | 210.74 |
+| Prompt insertion | 910.82 | 279.06 | 344.77 |
+| Prompt submission | 1150.91 | 786.67 | 888.41 |
+| Time to submit | 10530.22 | 1707.44 | 1931.43 |
+| Response wait | 16857.69 | 11475.12 | 13083.28 |
+| Total browser turn | 27613.64 | 13402.03 | 15245.78 |
+| Capability cache | MISS | MISS | HIT |
+| Cache committed | false | true | true |
+
+Kết quả xác nhận document cache vẫn hoạt động sau throttling và CDP reconnect. Không coi chênh lệch cold/retained là phép đo before/after commit.
+
+Resource metrics: 98 samples hợp lệ.
+
+| Metric | Mean | P95 | Max |
+| --- | ---: | ---: | ---: |
+| CPU (%) | 3.36 | 13.44 | 20.85 |
+| Working set (KiB) | 3369847 | 3641584 | 3767240 |
+| Renderer working set (KiB) | 2523157 | 2730744 | 2762392 |
+| Running tabs | 0.30 | 1 | 1 |
+| Retained tabs | 3.69 | 4 | 4 |
+| Warm tabs | 0.56 | 1 | 1 |
+| Pending slot waiters | 0 | 0 | 0 |
+| Pending key waiters | 0 | 0 | 0 |
+
+Working set là tổng theo Electron process, có thể tính trùng shared memory và bao gồm các tab tồn tại trước recording. Không dùng các số liệu này để suy ra RAM của riêng một tab.
+
+Report PASS: `output/performance/1796026582218-7d6bbba3/B04-557681e3-7b13-4909-bfa3-a8a33ab56183.json`.
+
+#### Các vấn đề mở, không chặn nghiệm thu phạm vi hiện tại
+
+- Cold cache arm=true nhưng commit=false; nguyên nhân cụ thể chưa được xác minh.
+- Retained đầu tiên miss do document guard rejected. Giữ nguyên guard.
+- B03 có cache hit 70.51 ms và B04 after-throttling hit 55.08 ms. Chưa đạt mục tiêu dưới 50 ms cho mọi cache hit.
+- Chưa nghiệm thu live toàn bộ tổ hợp chuyển model.
+- B04 lần đầu invalid do seed có một failed browser turn, sau đó CLI retry thành công. Lỗi trace: `[chatgpt-worker] Composer trống trước khi bấm nút Send.` Prompt dài 13897 ký tự; chưa xác định được nguyên nhân gốc. Lần B04 thứ hai không tái diễn. Theo dõi riêng composer insertion reliability; không nới lỏng evaluator để bỏ qua failed turn.
+- Report B04 lần đầu: `output/performance/1796025722972-9043b3da/B04-ea603493-bbd6-406a-b401-8827ee2d310e.json`.
+
+#### Bước tiếp theo — B05
+
+Chạy hai wave concurrent với 2 và 4 conversation độc lập. Xác minh CLI completion, trace attribution, concurrency thực tế, slot/key wait, tab lifecycle, CPU/RAM và cleanup. Giữ nguyên scheduler policy và cache guard.
+
+```powershell
+bun run scripts/performance-benchmark.ts --case B05 --codex-bin "PATH_TO_CODEX_EXE" --codex-home "PATH_TO_CODEX_RUNNER_HOME" --timeout-seconds 180
+```
+
+Chạy từ PowerShell độc lập, không sử dụng local bridge trong thời gian recording. Không cần restart runtime nếu chỉ cập nhật tài liệu.
 
 ### Kiểm thử Performance CLI
 
@@ -178,7 +262,7 @@ Kết quả ngày 2026-11-30: Launcher tests 7/7 PASS, Core tests 8/8 PASS,
 Architecture tests 4/4 PASS, TypeScript typecheck PASS.
 Các bài test sử dụng store tạm hoặc mock loopback server.
 Performance Control API đã được kiểm chứng trên Launcher thực tế.
-Benchmark Runner đã chạy live B03 nhưng kết quả INVALID như mô tả ở trên.
+Benchmark Runner ban đầu chạy live B03 INVALID; kết quả Phase 3 mới nhất là B03 offline revalidation PASS và B04 live PASS như mô tả ở trên.
 
 ## 4. Định nghĩa metric
 
@@ -289,7 +373,7 @@ Kết quả ngày 2026-11-30 trên Windows:
 | Full launcher suite trước khi thêm performance tests | 297 PASS, 1 FAIL, 3 SKIP |
 | Full core suite trước khi thêm context tests | 692 PASS, 3 FAIL |
 | Live UI E2E | Chưa chạy |
-| Baseline workload thực tế | Chưa chạy |
+| Baseline workload thực tế | B03 offline revalidation PASS, B04 live PASS; các case còn lại chưa nghiệm thu |
 
 Các lỗi full suite liên quan các test tạo symbolic link trong môi trường Windows hiện tại. Hai test core integration và một launcher test báo trực tiếp `EPERM`; test Skills Bridge thất bại tại nhóm kiểm tra symlink loop. Không sửa hoặc bỏ qua các regression tests để tạo kết quả PASS giả.
 
