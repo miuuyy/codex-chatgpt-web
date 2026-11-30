@@ -21,13 +21,23 @@ Không dùng API AI bên ngoài để thay thế workload cần kiểm thử.
 
 ## 2. Kiểm tra môi trường
 
+Chạy PowerShell tại thư mục gốc repository (nơi có `package.json`).
+Không giả định repository nằm trên ổ D:, có cùng username hoặc cùng cấu hình
+với máy đã kiểm thử. Ưu tiên PowerShell 7.3+ khi truyền TOML config override
+cho native executable.
+
 ```powershell
-Get-Command codex
+Get-Command node,npm,bun,codex,git
 codex --version
 bun --version
 Invoke-RestMethod -Uri 'http://127.0.0.1:17841/healthz'
 bun run src/cli.ts performance status --json
 ```
+
+Nếu thiếu dependency, thực hiện setup theo tài liệu repository trước khi test.
+Các ví dụ sử dụng gateway mặc định `127.0.0.1:17841`. Nếu máy khác sử dụng
+port khác, cập nhật đồng nhất health URL, Responses API base URL và
+tham số `--port` của benchmark runner.
 
 Điều kiện:
 
@@ -78,26 +88,40 @@ Nếu không được phê duyệt, báo blocker hoặc hướng dẫn chạy t�
 Sử dụng thư mục runner riêng đã được người dùng chuẩn bị, có config.toml hợp lệ.
 Không ghi đè CODEX_HOME chính hoặc thay đổi route chính ngoài phạm vi yêu cầu.
 
-Ví dụ môi trường đã kiểm chứng:
+Trên máy mới, sử dụng thư mục runner riêng bên dưới user home, hoặc chọn
+một đường dẫn riêng có quyền ghi. Không mặc định sử dụng CODEX_HOME chính.
 
 ```powershell
-$env:CODEX_HOME = 'D:\HUYTVDEV\.codex-runner'
-Test-Path (Join-Path $env:CODEX_HOME 'config.toml')
+$previousCodexHome = $env:CODEX_HOME
+$runnerHome = Join-Path $HOME '.codex-bridge-test'
+if (-not (Test-Path -LiteralPath (Join-Path $runnerHome 'config.toml') -PathType Leaf)) {
+  throw 'Chưa có config.toml cho runner riêng. Chuẩn bị cấu hình test trước khi tiếp tục.'
+}
+$env:CODEX_HOME = $runnerHome
 ```
 
-Đường dẫn trên là cấu hình máy thử nghiệm, không phải giá trị mặc định bắt buộc.
+Chuẩn bị runner bằng quy trình cấu hình và xác thực được hỗ trợ bởi phiên bản
+Codex CLI đang cài. Không tự sao chép auth.json hoặc toàn bộ CODEX_HOME chính.
+Đảm bảo runner được cấu hình sử dụng local bridge, không gửi workload test
+đến API AI bên ngoài.
+
+Ưu tiên mở một PowerShell riêng dành cho kiểm thử. Nếu máy đã có runner
+riêng, thay `$runnerHome` bằng đường dẫn runner đó.
+Giữ nguyên `$runnerHome` trong suốt một đợt multi-turn hoặc benchmark.
+Sau khi hoàn tất, khôi phục `$env:CODEX_HOME = $previousCodexHome` trong
+PowerShell hiện tại. Không đặt biến môi trường vĩnh viễn ở cấp User/Machine.
+
 Không xuất auth.json, token, API key hoặc nội dung config chứa credential.
 
 ## 5. Smoke test
 
-Ưu tiên native `codex.exe` (cách xác định tại mục 7) và provider riêng cho
+Xác định native `codex.exe` theo mục 7 trước khi chạy ví dụ này.
+Ưu tiên provider riêng cho
 invocation kiểm thử. Không khai báo lại built-in provider `openai` trong
 `model_providers`, vì Codex CLI có thể từ chối override provider này.
 
 ```powershell
-$npmRoot = npm root -g
-$codexBin = Join-Path $npmRoot '@openai\codex\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe'
-if (-not (Test-Path -LiteralPath $codexBin)) {
+if (-not $codexBin -or -not (Test-Path -LiteralPath $codexBin -PathType Leaf)) {
   throw 'Không tìm thấy native codex.exe; kiểm tra package đang cài.'
 }
 $providerArgs = @(
@@ -170,16 +194,46 @@ Tài liệu: `docs/performance-metrics.md`.
 Dùng native codex.exe thay cho npm CMD/PowerShell shim để runner quản lý
 tiến trình con chính xác, đặc biệt trong cancellation test.
 
-Ví dụ xác định native executable với bản cài npm:
+Xác định native executable từ PATH trước, sau đó tìm trong đúng thư mục
+package Codex của npm global. Không giả định cấu trúc package, ổ đĩa,
+npm prefix hoặc kiến trúc CPU cố định.
 
 ```powershell
-$npmRoot = npm root -g
-$codexBin = Join-Path $npmRoot '@openai\codex\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe'
-Test-Path -LiteralPath $codexBin
+$native = Get-Command codex.exe -CommandType Application -ErrorAction SilentlyContinue |
+  Select-Object -First 1
+$codexBin = $null
+if ($native) {
+  $codexBin = $native.Source
+} else {
+  $npmRoot = (npm root -g | Select-Object -Last 1).Trim()
+  $packageRoot = Join-Path $npmRoot '@openai\codex'
+  if (Test-Path -LiteralPath $packageRoot -PathType Container) {
+    $candidates = @(Get-ChildItem -LiteralPath $packageRoot -Recurse -File `
+      -Filter 'codex.exe' -ErrorAction SilentlyContinue)
+    if ($candidates.Count -eq 1) {
+      $codexBin = $candidates[0].FullName
+    } elseif ($candidates.Count -gt 1) {
+      $candidates | Select-Object FullName
+      throw 'Có nhiều native executable; chọn đúng phiên bản và kiến trúc máy.'
+    }
+  }
+}
+if (-not $codexBin -or -not (Test-Path -LiteralPath $codexBin -PathType Leaf)) {
+  throw 'Hãy xác định đường dẫn native codex.exe của bản cài hiện tại.'
+}
 & $codexBin --version
+if ($LASTEXITCODE -ne 0) { throw 'Native Codex CLI không chạy được.' }
 ```
 
-Nếu không tìm thấy, kiểm tra cấu trúc package đang cài, không tự cài lại.
+Nếu cài qua phương thức khác, gán `$codexBin` bằng đường dẫn tuyệt đối đến
+native executable đã xác minh. Không tự cài lại, không chọn nhầm binary
+của kiến trúc khác hoặc shim `.cmd`/`.ps1`.
+
+Máy có VS Code extension và Codex CLI npm đồng thời có thể trả về các
+executable khác phiên bản. So sánh `codex --version` với
+`& $codexBin --version`; nếu khác nhau, xác định rõ bản muốn kiểm thử và
+ghi lại phiên bản trong báo cáo. Không coi việc tìm thấy executable là
+bằng chứng nó đã tương thích với local bridge.
 
 Chạy smoke benchmark:
 
@@ -209,6 +263,17 @@ bun run scripts/performance-benchmark.ts --case all --count 5 `
 Runner tự start/stop recording, sao lưu baseline hiện có, đối chiếu trace,
 kiểm tra validity và ghi JSON vào `output/performance/`.
 
+Runner yêu cầu `config.toml` trong CODEX_HOME riêng và thư mục Turn Trace
+đã tồn tại. Runner hiện tự truyền built-in provider `openai` cùng
+`openai_base_url` tới local gateway, không sử dụng `$providerArgs` của
+smoke test. Nếu cấu hình riêng xung đột, xử lý cấu hình trước khi benchmark,
+không sửa route chính.
+
+Nếu Launcher sử dụng thư mục dữ liệu tùy chỉnh, truyền `--core-home`
+trỏ đến thư mục dữ liệu thực tế của Launcher. Dùng
+`bun run scripts/performance-benchmark.ts --help` để kiểm tra options
+của phiên bản repository hiện tại.
+
 ## 8. Cô lập workload benchmark
 
 Đặc biệt quan trọng: nếu agent đang được điều khiển qua chính local bridge,
@@ -226,7 +291,8 @@ test và kiểm tra contamination trước khi sử dụng số liệu.
 
 ## 9. Phân tích Turn Trace
 
-Đường dẫn mặc định:
+Đường dẫn mặc định (nếu Launcher dùng thư mục dữ liệu khác, thay bằng
+đường dẫn thực tế của máy đang kiểm thử):
 
 ```powershell
 $traceRoot = Join-Path $HOME '.codex-m365-copilot\diagnostics\turn-traces'
@@ -249,6 +315,9 @@ Không in toàn bộ trace vì chứa prompt, source code và raw response.
 Chỉ đọc trường lỗi cần thiết và loại bỏ dữ liệu nhạy cảm trước khi chia sẻ.
 
 ## 10. Bài học từ live test ngày 2026-11-30
+
+Các kết quả dưới đây là evidence lịch sử của máy kiểm thử ban đầu,
+không phải chứng nhận tương thích hoặc benchmark của mọi máy Windows.
 
 Smoke Codex CLI với quyền được phê duyệt: PASS.
 Performance API Start/Stop/Status/List/Get: PASS.
