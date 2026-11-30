@@ -1464,6 +1464,46 @@ describe("trusted Codex task environment continuity", () => {
     };
   }
 
+  test("Desktop resolves a cwd-less update separated by Companion Page records from its current native turn", () => {
+    const { body, codexHome, environment, envelope, filesystem, request, rolloutPath, visualization, worldState, writeRollout } = currentRootsFixture();
+    const delta = filesystem([visualization]);
+    environment.content[0]!.text = envelope(delta);
+    const page = (name: string) => ({
+      id: "fco_" + name, type: "function_call_output", namespace: "agent", name, output: "Page context",
+      internal_chat_message_metadata_passthrough: { turn_id: rolloutTurnId },
+    });
+    const openPage = page("codex_apps_open_page");
+    body.input.splice(1, 0, openPage, page("codex_apps_selected_page_part_1_of_1"));
+    writeRollout([worldState(true, filesystem([root])), worldState(false, delta)]);
+    const store = new ChatGptThreadEnvironmentStore(undefined, Date.now, codexHome);
+    expect(store.resolve(request)).toMatchObject({ cwd: root, roots: [root, visualization] });
+
+    for (const change of [{ call_id: "ordinary_tool_call" }, { name: "unrelated_tool" },
+      { internal_chat_message_metadata_passthrough: { turn_id: rolloutParentId } }]) {
+      body.input[1] = { ...openPage, ...change };
+      expect(() => store.resolve(request)).toThrow("missing cwd");
+    }
+    body.input[1] = openPage;
+    writeRollout([worldState(true, filesystem([root]))]);
+    expect(() => store.resolve(request)).toThrow("workspace_roots");
+    rmSync(rolloutPath);
+    expect(() => store.resolve(request)).toThrow("missing cwd");
+    // Page outputs cannot make an explicit path authoritative.
+    environment.content[0]!.text = envelope(delta, visualization);
+    expect(() => store.resolve(request)).toThrow();
+  });
+
+  test.each(["before the environment", "after the instruction"])("a page output %s leaves a complete envelope usable", position => {
+    const request = currentWire();
+    const { input } = request._rawBody as { input: Record<string, unknown>[] };
+    input.splice(position === "before the environment" ? 0 : input.length, 0, {
+      type: "function_call_output", namespace: "agent", name: "codex_apps_open_page",
+      id: "fco_open_page", output: '{"page_id":null}',
+      internal_chat_message_metadata_passthrough: { turn_id: "turn_current" },
+    });
+    expect(extractChatGptTurnEnvironment(request).cwd).toBe(root);
+  });
+
   test("a Full Access turn accepts the current roots Codex itself recorded instead of its start roots (#939)", () => {
     const { codexHome, request, visualization, filesystem, envelope, worldState, environment, writeRollout } = currentRootsFixture();
     environment.content[0]!.text = envelope(filesystem([visualization]));

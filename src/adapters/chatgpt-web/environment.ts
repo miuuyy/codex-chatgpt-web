@@ -197,6 +197,14 @@ function isNativeOpenPageContext(item: Record<string, unknown> | undefined): boo
   return Array.isArray(kinds) && kinds.length === 1 && kinds[0] === "additional_content.codex_apps_open_page";
 }
 
+/** The Desktop page snapshot is ambient context, with no corresponding tool invocation. */
+function isCompanionPageOutput(item: Record<string, unknown>): boolean {
+  if (item.type !== "function_call_output" || item.namespace !== "agent" || item.call_id !== undefined
+    || typeof item.id !== "string" || !/^fco_.+/.test(item.id) || typeof item.output !== "string") return false;
+  return item.name === "codex_apps_open_page" || (typeof item.name === "string"
+    && /^codex_apps_selected_page_part_[1-9]\d*_of_[1-9]\d*$/.test(item.name));
+}
+
 function compactionSummaryMessage(value: Record<string, unknown>): boolean {
   if (value.type !== "message" || value.role !== "user") return false;
   const text = rawMessageText(value).trim();
@@ -598,7 +606,10 @@ export function extractChatGptCalendarEnvironmentDelta(
   return deltas > 0 ? { workspaceRoots, filesystemProfiles } : undefined;
 }
 
-function environmentBeforeUser(input: unknown[], userIndex: number, expectedTurnId?: string, metadata?: Record<string, unknown>): string | undefined {
+function environmentBeforeUser(
+  input: unknown[], userIndex: number, expectedTurnId?: string, metadata?: Record<string, unknown>,
+  allowPageSeparatedDelta = false,
+): string | undefined {
   if (userIndex <= 0) return undefined;
   const user = record(input[userIndex]);
   if (!isNativeInstruction(user, metadata)) return undefined;
@@ -608,11 +619,12 @@ function environmentBeforeUser(input: unknown[], userIndex: number, expectedTurn
 
   let candidateIndex = userIndex - 1;
   let candidate = record(input[candidateIndex]);
-  while (candidate?.type === "message" && (candidate.role === "developer" || isNativeOpenPageContext(candidate))) {
-    const developerTurnId = itemTurnId(candidate);
-    if (developerTurnId !== userTurnId) return undefined;
-    candidateIndex -= 1;
-    candidate = record(input[candidateIndex]);
+  let crossedPage = false;
+  while (candidate) {
+    if (allowPageSeparatedDelta && expectedTurnId && isCompanionPageOutput(candidate)) crossedPage = true;
+    else if (candidate.type !== "message" || (candidate.role !== "developer" && !isNativeOpenPageContext(candidate))) break;
+    if (itemTurnId(candidate) !== userTurnId) return undefined;
+    candidate = record(input[--candidateIndex]);
   }
   if (candidate?.type !== "message" || candidate.role !== "user") return undefined;
 
@@ -624,7 +636,12 @@ function environmentBeforeUser(input: unknown[], userIndex: number, expectedTurn
     const text = record(part)?.text;
     if (typeof text !== "string") continue;
     const trimmed = text.trim();
-    if (/^<environment_context>[\s\S]*<\/environment_context>$/.test(trimmed)) return trimmed;
+    if (/^<environment_context>[\s\S]*<\/environment_context>$/.test(trimmed)) {
+      // Only a cwd-less delta may cross page output. It must still be verified against
+      // this turn's native rollout by the store before any workspace is used (#1021).
+      if (crossedPage && /<\/?(?:cwd|environments)\b/i.test(trimmed)) return undefined;
+      return trimmed;
+    }
   }
   return undefined;
 }
@@ -851,6 +868,7 @@ function rawEnvironmentText(parsed: CodexParsedRequest): string | undefined {
     activeUserIndex,
     typeof turnId === "string" ? turnId : undefined,
     metadata,
+    true,
   );
   if (currentByTurn) return currentByTurn;
 
