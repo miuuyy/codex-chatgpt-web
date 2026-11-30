@@ -52,5 +52,8 @@ export function readNativeAutomationHeartbeat(item: Record<string, unknown>): { 
     || typeof metadata?.turn_id !== "string" || !metadata.turn_id.trim()
     || typeof item.output !== "string") return undefined;
   const output = item.output.trim();
-  return /^<heartbeat>[\s\S]*<\/heartbeat>$/.test(output) ? { output: item.output } : undefined;
+  // Desktop emits either an XML heartbeat envelope or the plain "Automation: <name>" summary header.
+  return /^<heartbeat>[\s\S]*<\/heartbeat>$/.test(output)
+    || /^Automation: [^\r\n]+\r?\nAutomation ID: [^\r\n]+\r?\n[\s\S]*\S/.test(output)
+    ? { output: item.output } : undefined;
 }

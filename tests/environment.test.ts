@@ -252,6 +252,21 @@ describe("trusted current Codex environment envelope", () => {
       expect(extractChatGptTurnUserRevision(parsed)).toEqual(heartbeat);
     });
 
+    test("a plain-text automation turn with no user message still resolves cwd and instruction", () => {
+      const output = "Automation: Observer\nAutomation ID: watch\nAutomation memory: $CODEX_HOME/m.md\nLast run: x\n\nSupervise the project.";
+      const request = currentWire();
+      const body = request._rawBody as { input: Array<Record<string, unknown>> };
+      body.input[0]!.internal_chat_message_metadata_passthrough = {
+        turn_id: "turn_current", content_item_kinds: ["agents_md.instructions", "environments.environment_context"],
+      };
+      body.input.splice(1, 1, { type: "function_call_output", id: "fco_auto", name: "automation_update", namespace: "codex_app", output,
+        internal_chat_message_metadata_passthrough: { turn_id: "turn_current" } });
+      const parsed = parseRequest({ model: "chatgpt-web/high", ...body });
+      expect(extractChatGptTurnEnvironment(parsed).cwd).toBe(root);
+      expect(extractChatGptTurnUserRevision(parsed)).toEqual(output);
+      expect(new ChatGptThreadEnvironmentStore().resolve(parsed).cwd).toBe(root);
+    });
+
     test("look-alike heartbeat outputs are not accepted as the current-turn instruction", () => {
       for (const mutation of [
         { id: undefined }, { call_id: "call_1" }, { name: "other_tool" }, { namespace: "agent" },
