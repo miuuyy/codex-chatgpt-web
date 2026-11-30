@@ -1,6 +1,7 @@
 // Reproduction contributed by @alexalok in PR #730; explicit picker by @nofihq in #921.
 import { readFileSync } from "node:fs";
 import { expect, test } from "bun:test";
+import { chatGptModelOption } from "../src/chatgpt-ui/model-picker";
 import { chromium } from "playwright-core";
 import { ChatGptBrowserWorker } from "../src/adapters/chatgpt-web/browser-worker";
 import { CHATGPT_WEB_MODEL_ID } from "../src/adapters/chatgpt-web/model";
@@ -227,5 +228,32 @@ test.skipIf(!process.env.CHATGPT_DOM_TEST_BROWSER)("November 23 picker fails clo
     } catch (error) { failure = error; }
     expect(String(failure)).toContain("ChatGPT model 6.2 could not be selected and verified");
     expect(await page.locator("#prompt-textarea").innerText()).toBe("Draft");
+  } finally { await browser.close(); }
+}, 30_000);
+
+test.skipIf(!process.env.CHATGPT_DOM_TEST_BROWSER)("retirement subtitles do not change the model's identity (#1013, #1023)", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHATGPT_DOM_TEST_BROWSER, headless: true });
+  try {
+    const page = await browser.newPage();
+    const worker = Object.create(ChatGptBrowserWorker.prototype);
+    const caps = { localToolsEnabled: false, solAvailable: true, proAvailable: false, extraHighAvailable: false };
+    for (const subtitle of ["Leaving on December 23", "将于 12月23日 下线", "Será descontinuado em 23 de dezembro", "Ngừng cung cấp vào 23 tháng 12"]) {
+      await page.setContent(nov23Picker().replace("<span>GPT-5.6 Sol</span>",
+        `<div><span>GPT-5.6 Sol</span><span>${subtitle}</span></div>`));
+      const selected = await worker.selectModelAndEffort(page, CHATGPT_WEB_MODEL_ID, "high", caps, undefined, false, "5.6");
+      expect(selected.selection.label).toBe("5.6 High");
+      await worker.assertSelectedEffort(page, selected);
+      expect(await page.locator("#prompt-textarea").innerText()).toBe("Draft");
+    }
+    const row = (title: string, subtitle: string, attrs = "") =>
+      `<div role="menuitemradio" ${attrs}><div data-menu-row-content><div><span>${title}</span><span>${subtitle}</span></div></div></div>`;
+    await page.setContent('<div role="menu">' + row("GPT-6.2 Sol", "GPT-5.6 Sol")
+      + row("GPT-5.6 Sol Preview", "Leaving") + row("GPT-5.6 Sol", "Leaving", 'aria-label="GPT-6 Sol"') + '</div>');
+    const menu = page.getByRole("menu");
+    const option = await chatGptModelOption(menu, { version: "5.6", name: "sol" });
+    expect(await option.count()).toBe(0);
+    await menu.evaluate((node, rows) => node.insertAdjacentHTML("beforeend", rows),
+      row("GPT-5.6 Sol", "Leaving") + '<div role="menuitemradio">GPT-5.6 Sol</div>');
+    expect(await option.count()).toBe(2);
   } finally { await browser.close(); }
 }, 30_000);

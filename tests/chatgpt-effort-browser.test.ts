@@ -252,7 +252,7 @@ test.skipIf(!process.env.CHATGPT_DOM_TEST_BROWSER)(`real slider ${scenario} keep
 }, 120_000);
 
 // Sliderless-picker reproduction and initial regression cases contributed in #876.
-for (const scenario of ["immediate", "delayed", "missing-family", "cancelled-slider"])
+for (const scenario of ["immediate", "subtitle", "delayed", "missing-family", "cancelled-slider"])
 test.skipIf(!process.env.CHATGPT_DOM_TEST_BROWSER)(`smoke handles a sliderless default picker (${scenario})`, async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHATGPT_DOM_TEST_BROWSER, headless: true });
   try {
@@ -265,7 +265,9 @@ test.skipIf(!process.env.CHATGPT_DOM_TEST_BROWSER)(`smoke handles a sliderless d
         aria-haspopup="menu" aria-controls="picker" aria-expanded="false">Medium</button></form>
       <div id="picker" role="menu" hidden><div data-model-picker-view="advanced">
         <div role="menuitemradio" aria-checked="true">6</div>
-        <div role="menuitemradio" aria-checked="false">GPT-5.6 Sol</div>
+        <div role="menuitemradio" aria-checked="false" id="gpt56">${scenario === "subtitle"
+          ? "<div data-menu-row-content><div><span>GPT-5.6 Sol</span><span>Ngừng cung cấp vào 23 tháng 12</span></div></div>"
+          : "GPT-5.6 Sol"}</div>
         <div id="effort"></div>
       </div></div><script>
         const control=document.querySelector('button'),menu=document.querySelector('#picker');
@@ -300,7 +302,7 @@ test.skipIf(!process.env.CHATGPT_DOM_TEST_BROWSER)(`smoke handles a sliderless d
       expect(options.capabilities).toEqual({
         solAvailable: true, extraHighAvailable: true, proAvailable: true, localToolsEnabled: false,
       });
-      expect(await page.locator('[role=menuitemradio][aria-checked=true]').textContent()).toBe("GPT-5.6 Sol");
+      expect(await page.locator('[role=menuitemradio][aria-checked=true]').getAttribute('id')).toBe("gpt56");
       expect(await page.locator('#picker').isVisible()).toBe(false);
       return "CODEX WEB GPT READY";
     };
@@ -428,7 +430,7 @@ test.skipIf(!process.env.CHATGPT_DOM_TEST_BROWSER)("the three-family limited Plu
         '<div role="menuitemradio" aria-checked="true" data-model-selected="true"><div data-menu-row-content><span>6</span></div></div>',
         '<div role="menuitemradio" aria-checked="false"><div data-menu-row-content><span>Latest</span></div></div>\n'
           + '<div role="menuitemradio" aria-checked="true" data-model-selected="true"><div data-menu-row-content><span>6</span></div></div>',
-      );
+      ).replace("<span>GPT-5.6 Sol</span>", "<div><span>GPT-5.6 Sol</span><span>Será descontinuado em 4 de dezembro</span></div>");
     await page.setContent(html);
     const worker = Object.create(ChatGptBrowserWorker.prototype);
     const caps = { localToolsEnabled: false, solAvailable: true, extraHighAvailable: false, proAvailable: false };

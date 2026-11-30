@@ -43,6 +43,14 @@ const EXPLICIT_GPT62_ROW = /^(?:GPT[-\s]?)?6\.2(?:\s+Sol)?$/i;
 const LATEST_ROW = /^(?:Latest|最新|최신)$/i;
 const GPT56_ROW = /^GPT[-\s]?5\.6\s+Sol(?:\s+Pro)?$/i;
 
+// #1013/#1023, Nov 25–29: ChatGPT renders the model title and its localized
+// retirement notice in separate spans. Only the first span identifies the model.
+const gpt56Title = '> [data-menu-row-content] > div:only-of-type > span:first-child:not([hidden], [aria-hidden="true"])'
+  + ':is(:text-is("GPT-5.6 Sol"), :text-is("GPT-5.6 Sol Pro"))';
+const gpt56Notice = gpt56Title + " + span:last-child";
+const noExplicitName = ":not([aria-label], [aria-labelledby])";
+const gpt56NoticeRow = `[role="menuitemradio"]${noExplicitName}:has(${gpt56Notice})`;
+
 export async function chatGptModelOption(menu: Locator, requested: {
   version: "5.6" | "6" | "6.2"; name: "sol" | "astra";
 }): Promise<Locator> {
@@ -69,9 +77,8 @@ export async function chatGptModelOption(menu: Locator, requested: {
     });
   }
   return menu.getByRole("menuitemradio", {
-    name: GPT56_ROW,
-    exact: true, includeHidden: true,
-  });
+    name: GPT56_ROW, exact: true, includeHidden: true,
+  }).or(menu.locator(gpt56NoticeRow));
 }
 
 /** Open only the model list belonging to this menu; never select a model here. */
@@ -173,7 +180,7 @@ const disabledEffort = radio + '[aria-disabled="true"][data-disabled][aria-check
 const lockedPanel = '[data-active="true"][aria-hidden="false"]:not([inert]):not([inert] *)'
   + `:has(> ${enabledFamily}[aria-checked="true"][data-model-selected])`
   + `:has(> ${enabledFamily} [data-menu-row-content] > :text-is("6"))`
-  + `:has(> ${enabledFamily} [data-menu-row-content] > :text-is("GPT-5.6 Sol"))`
+  + `:has(> ${enabledFamily} [data-menu-row-content] > :text-is("GPT-5.6 Sol"), > ${enabledFamily}${noExplicitName} ${gpt56Notice})`
   + `:has(> ${disabledEffort} ~ ${disabledEffort}):not(:has(> ${disabledEffort} ~ ${disabledEffort} ~ ${disabledEffort}))`
   + `:not(:has(> :nth-child(6 of ${radio})))`
   + ':not(:has([role="slider"]))';
