@@ -42,3 +42,15 @@ export function readNativeThreadDelegation(item: Record<string, unknown>): {
     ({ amp: "&", lt: "<", gt: ">" })[name]!);
   return { sourceThreadId: decode(fields[1]!), output: item.output };
 }
+
+/** Scheduled-task wakeups arrive as call-less automation_update outputs carrying the heartbeat instructions. */
+export function readNativeAutomationHeartbeat(item: Record<string, unknown>): { output: string } | undefined {
+  const metadata = item.internal_chat_message_metadata_passthrough as { turn_id?: unknown } | undefined;
+  if (item.type !== "function_call_output" || item.name !== "automation_update"
+    || item.namespace !== "codex_app" || item.call_id !== undefined
+    || typeof item.id !== "string" || !item.id
+    || typeof metadata?.turn_id !== "string" || !metadata.turn_id.trim()
+    || typeof item.output !== "string") return undefined;
+  const output = item.output.trim();
+  return /^<heartbeat>[\s\S]*<\/heartbeat>$/.test(output) ? { output: item.output } : undefined;
+}

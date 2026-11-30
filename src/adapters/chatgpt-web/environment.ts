@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isReadableCompactionSummaryText, OPAQUE_COMPACTION_NOTE } from "../../responses/compaction";
-import { isNativeAgentsMdContext, isNativeUserGoalUpdate, readNativeThreadDelegation } from "../../responses/native-context";
+import { isNativeAgentsMdContext, isNativeUserGoalUpdate, readNativeAutomationHeartbeat, readNativeThreadDelegation } from "../../responses/native-context";
 import type { CodexContentPart, CodexParsedRequest, CodexTool } from "../../types";
 import { isAcceptedCompactionContinuation, previousCompletedCompactionSource, recoverCompactionInstruction } from "./compaction-continuation";
 
@@ -216,7 +216,8 @@ function compactionSummaryMessage(value: Record<string, unknown>): boolean {
 
 /** The desktop injects cross-task messages as synthetic tool outputs without a call_id. */
 function isDelegatedInstruction(item: Record<string, unknown> | undefined): boolean {
-  return item !== undefined && readNativeThreadDelegation(item) !== undefined;
+  return item !== undefined && (readNativeThreadDelegation(item) !== undefined
+    || readNativeAutomationHeartbeat(item) !== undefined);
 }
 
 /** V2 agent_message instructions must still come from this child's direct parent. */

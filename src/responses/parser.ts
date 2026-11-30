@@ -16,7 +16,7 @@ import { responsesRequestSchema } from "./schema";
 import { compactionItemToText, isNativeTextCompaction } from "./compaction";
 import { previousResponseReplayPrefixLength } from "./state";
 import { decodeReasoningEnvelope } from "./reasoning-envelope";
-import { readNativeThreadDelegation } from "./native-context";
+import { readNativeAutomationHeartbeat, readNativeThreadDelegation } from "./native-context";
 
 function isObj(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -565,6 +565,11 @@ export function parseRequest(body: unknown): CodexParsedRequest {
         if (delegation) {
           messages.push({ role: "agentMessage", author: delegation.sourceThreadId,
             content: delegation.output, timestamp: now });
+          continue;
+        }
+        const heartbeat = readNativeAutomationHeartbeat(item as Record<string, unknown>);
+        if (heartbeat) {
+          messages.push({ role: "user", content: heartbeat.output, timestamp: now });
           continue;
         }
         const output = item as { call_id: string; output?: string | unknown[] };

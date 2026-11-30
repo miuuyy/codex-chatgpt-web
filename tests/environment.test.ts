@@ -230,6 +230,37 @@ describe("trusted current Codex environment envelope", () => {
       }
     });
 
+    function heartbeatWire(mutation: Record<string, unknown> = {}) {
+      const heartbeat = "<heartbeat><automation_id>watch</automation_id><instructions>Read state.json</instructions></heartbeat>";
+      return {
+        wire: {
+          model: "chatgpt-web/high",
+          client_metadata: { "x-codex-turn-metadata": JSON.stringify({ thread_id: "thread_current", turn_id: "turn_current" }) },
+          input: [
+            { type: "message", role: "user", id: "msg_old", content: "Earlier request", internal_chat_message_metadata_passthrough: { turn_id: "turn_old" } },
+            { type: "function_call_output", id: "fco_heartbeat", name: "automation_update", namespace: "codex_app", output: heartbeat,
+              internal_chat_message_metadata_passthrough: { turn_id: "turn_current" }, ...mutation },
+          ],
+        },
+        heartbeat,
+      };
+    }
+
+    test("a scheduled heartbeat output is the current-turn instruction", () => {
+      const { wire, heartbeat } = heartbeatWire();
+      const parsed = parseRequest(wire);
+      expect(extractChatGptTurnUserRevision(parsed)).toEqual(heartbeat);
+    });
+
+    test("look-alike heartbeat outputs are not accepted as the current-turn instruction", () => {
+      for (const mutation of [
+        { id: undefined }, { call_id: "call_1" }, { name: "other_tool" }, { namespace: "agent" },
+        { output: "not a heartbeat" }, { internal_chat_message_metadata_passthrough: undefined },
+      ]) {
+        expect(() => extractChatGptTurnUserRevision(parseRequest(heartbeatWire(mutation).wire))).toThrow();
+      }
+    });
+
     test("a trailing native page item keeps the actual user revision and execution key", () => {
       const wire = pageContextWire();
       const parsed = parseRequest(wire);
