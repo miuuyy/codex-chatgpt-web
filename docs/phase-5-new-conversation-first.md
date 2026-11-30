@@ -414,6 +414,18 @@ baseline, thiếu trace hoặc chỉ có sample nhỏ.
 - Synthetic/unit tests cho toàn bộ lifecycle, không cần provider thật.
 - Không thay retention constants ở phase này.
 
+**Tiến độ ngày 2026-11-30:**
+
+- Phase 5.0: sửa race condition cấp phát tab, commit `3972283`, regression 107/107 PASS.
+- Phase 5.1: triển khai FreshSurfacePool và tích hợp shared capacity accounting.
+- Feature flag: `CODEX_WEB_GPT_FRESH_POOL=1`, mặc định OFF.
+- Global cap 10, fresh pool tối đa 2, một surface mỗi provider/profile và một prewarm đồng thời.
+- Bổ sung cleanup khi hết TTL, hủy prewarm, đổi profile, mất xác thực, manual operation và shutdown.
+- Regression suite: 125/125 PASS, bao gồm 18 test mới cho pool và shared capacity.
+- Giữ nguyên retention policy hiện tại.
+- Chưa có provider-specific prewarming thực tế hoặc claim vào production turn. Bật flag ở giai đoạn này chưa tạo ra cải thiện latency.
+- Live Electron E2E và benchmark vẫn chưa thực hiện.
+
 ### Phase 5.2 — Provider readiness integration
 
 - Hook tương thích/readiness cho cả bốn adapter.

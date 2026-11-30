@@ -513,6 +513,10 @@ class BrowserHost {
     this.authenticatedByProvider[providerObj.id] = cachedAuth;
 
     if (prevProfileId !== nextProfileId) {
+      this.turnTabManager?.freshSurfacePool?.invalidate(
+        identity => identity.providerId === providerObj.id,
+        "profile-switched",
+      );
       this._destroyManagedPrimaryView(providerObj.id);
     }
 
@@ -588,6 +592,10 @@ class BrowserHost {
   async deleteProviderProfile(providerId, profileId) {
     const providerObj = this._assertProfileMutationAllowed(providerId);
     const normalizedId = typeof profileId === "string" ? profileId.trim().toLowerCase() : "";
+    this.turnTabManager?.freshSurfacePool?.invalidate(
+      identity => identity.providerId === providerObj.id && identity.profileId === normalizedId,
+      "profile-deleted",
+    );
     if (normalizedId === providerObj.getActiveProfileId() && normalizedId !== "default") {
       await this.switchProviderProfile(providerObj.id, "default");
     }
@@ -1610,6 +1618,10 @@ class BrowserHost {
     const activeProfile = providerObj.getProfiles?.().find((item) => item.id === activeProfileId);
     const profileName = activeProfile?.name || providerObj.displayName;
 
+    this.turnTabManager?.freshSurfacePool?.invalidate(
+      identity => identity.providerId === providerObj.id,
+      "external-login",
+    );
     this.externalChromeLogin.start({
       providerId: providerObj.id,
       providerDisplayName: providerObj.displayName,
@@ -1828,6 +1840,11 @@ class BrowserHost {
           shouldMarkSignedOut = explicitlyLoginScreen || hasCookies === false;
         }
         if (shouldMarkSignedOut) {
+          this.turnTabManager?.freshSurfacePool?.invalidate(
+            identity => identity.providerId === providerObj.id
+              && identity.profileId === (providerObj.getActiveProfileId?.() || "default"),
+            "authentication-lost",
+          );
           this.authenticatedByProvider[providerObj.id] = false;
           providerObj.updateProfileAuthentication?.(providerObj.getActiveProfileId?.(), false);
           this._persistProviderProfiles?.(providerObj);
@@ -1912,6 +1929,10 @@ class BrowserHost {
     }
     this.activateHomeSurface();
     this.manualOperation = name;
+    this.turnTabManager?.freshSurfacePool?.invalidate(
+      () => true,
+      "manual-operation",
+    );
     const contents = this.view?.webContents;
     if (contents && !contents.isDestroyed()) contents.setBackgroundThrottling(false);
     const providerLabel = resolveProviderFromHost(this).displayName;

@@ -20,7 +20,7 @@ function createMockWebContents(targetId) {
   };
 }
 
-function createReactiveHostStub({ provider = "ai-studio", slotWaitTimeoutMs = 500 } = {}) {
+function createReactiveHostStub({ provider = "ai-studio", slotWaitTimeoutMs = 500, freshPoolEnabled = false } = {}) {
   const logs = [];
   let tabSeq = 0;
   const host = {
@@ -72,13 +72,134 @@ function createReactiveHostStub({ provider = "ai-studio", slotWaitTimeoutMs = 50
     },
   };
   const manager = new TurnTabManager(host, {
-    standalone: true,
+    standalone: !freshPoolEnabled,
+    freshPoolEnabled,
     aiStudioReopenCooldownMs: 200,
     slotWaitTimeoutMs,
   });
   host.turnTabManager = manager;
   return { host, manager, logs };
 }
+
+function freshIdentity(providerId = "m365", profileId = "default") {
+  return {
+    providerId,
+    profileId,
+    partition: `persist:${providerId}-${profileId}`,
+    surfaceKind: "text-chat",
+    bootstrapTarget: "new-chat",
+  };
+}
+
+test("Fresh reservation consumes provider capacity without publishing a running tab", async () => {
+  const { host, manager } = createReactiveHostStub({ provider: "m365", freshPoolEnabled: true });
+  try {
+    for (let i = 0; i < 2; i++) {
+      await manager.beginTurn(`active-${i}`, false, process.pid, String(i + 1).repeat(64), "m365", false, "m365");
+    }
+    const reservation = manager.reserveFreshSurface(freshIdentity());
+    assert.ok(reservation);
+    assert.equal(host.turnTabs.size, 2);
+    assert.equal(manager.occupiedSurfaceCount("m365"), 3);
+    assert.equal(manager.reserveFreshSurface(freshIdentity("m365", "p2")), null);
+    manager.freshSurfacePool.finish(reservation.token);
+    assert.equal(manager.occupiedSurfaceCount("m365"), 2);
+  } finally {
+    manager.destroy();
+  }
+});
+
+test("Foreground turn reclaims an available fresh surface before allocating", async () => {
+  const { host, manager } = createReactiveHostStub({ provider: "m365", freshPoolEnabled: true });
+  try {
+    for (let i = 0; i < 2; i++) {
+      await manager.beginTurn(`active-${i}`, false, process.pid, String(i + 1).repeat(64), "m365", false, "m365");
+    }
+    const identity = freshIdentity();
+    const reservation = manager.reserveFreshSurface(identity);
+    const contents = createMockWebContents("fresh-target");
+    assert.ok(reservation);
+    assert.equal(manager.freshSurfacePool.publish(reservation.token, { view: { webContents: contents } }, {
+      verified: true,
+      identity,
+      documentGeneration: "fresh-document",
+    }), true);
+    const lease = await manager.beginTurn("foreground", false, process.pid, "f".repeat(64), "m365", false, "m365");
+    assert.equal(lease.reused, false);
+    assert.equal(contents.isDestroyed(), true);
+    assert.equal(host.turnTabs.size, 3);
+    assert.equal(manager.occupiedSurfaceCount(), 3);
+    assert.equal(manager.freshSurfacePool.count(), 0);
+  } finally {
+    manager.destroy();
+  }
+});
+
+test("Foreground turn waits for cancelled prewarm to acknowledge capacity release", async () => {
+  const { host, manager } = createReactiveHostStub({ provider: "m365", freshPoolEnabled: true });
+  const controller = new AbortController();
+  let foreground;
+  let reservation;
+  try {
+    for (let i = 0; i < 2; i++) {
+      await manager.beginTurn(`active-${i}`, false, process.pid, String(i + 1).repeat(64), "m365", false, "m365");
+    }
+    reservation = manager.reserveFreshSurface(freshIdentity());
+    assert.ok(reservation);
+    foreground = manager.beginTurn("foreground", false, process.pid, "f".repeat(64), "m365", false, "m365", controller.signal);
+    const settled = Promise.allSettled([foreground]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reservation.signal.aborted, true);
+    assert.equal(host.turnTabs.size, 2);
+    assert.equal(manager.occupiedSurfaceCount(), 3);
+    assert.equal(manager.scheduler.pendingCount(), 1);
+    assert.equal(manager.reserveFreshSurface(freshIdentity("chatgpt")), null);
+    manager.freshSurfacePool.finish(reservation.token, "cancel-acknowledged");
+    const lease = await foreground;
+    assert.equal(lease.reused, false);
+    assert.equal(host.turnTabs.size, 3);
+    assert.equal(manager.occupiedSurfaceCount(), 3);
+    assert.equal(manager.scheduler.pendingCount(), 0);
+    await settled;
+  } finally {
+    controller.abort();
+    if (reservation) manager.freshSurfacePool.finish(reservation.token);
+    if (foreground) await Promise.allSettled([foreground]);
+    manager.destroy();
+  }
+});
+
+test("Fresh reservation respects global capacity across providers", async () => {
+  const { manager } = createReactiveHostStub({ freshPoolEnabled: true });
+  try {
+    for (let i = 0; i < 8; i++) {
+      await manager.beginTurn(`chatgpt-${i}`, false, process.pid, String(i + 1).repeat(64), "chatgpt", false, "chatgpt");
+    }
+    await manager.beginTurn("m365-active", false, process.pid, "a".repeat(64), "m365", false, "m365");
+    const reservation = manager.reserveFreshSurface(freshIdentity("gemini"));
+    assert.ok(reservation);
+    assert.equal(manager.occupiedSurfaceCount(), 10);
+    assert.equal(manager.reserveFreshSurface(freshIdentity("ai-studio")), null);
+    manager.freshSurfacePool.finish(reservation.token);
+    assert.equal(manager.occupiedSurfaceCount(), 9);
+  } finally {
+    manager.destroy();
+  }
+});
+
+test("Fresh reservation is disabled during manual operations and login", () => {
+  const { host, manager } = createReactiveHostStub({ freshPoolEnabled: true });
+  try {
+    host.manualOperation = "manual check";
+    assert.equal(manager.reserveFreshSurface(freshIdentity()), null);
+    host.manualOperation = null;
+    host.loginOperation = true;
+    assert.equal(manager.reserveFreshSurface(freshIdentity()), null);
+    assert.equal(manager.occupiedSurfaceCount(), 0);
+  } finally {
+    manager.destroy();
+  }
+});
 
 test("TurnTabManager xếp hàng reactive khi 2 request trùng conversationKey (vd TTS speech) và reuse đúng tab", async () => {
   const { host, manager, logs } = createReactiveHostStub({ provider: "ai-studio", slotWaitTimeoutMs: 1_000 });
