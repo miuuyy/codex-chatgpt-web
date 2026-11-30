@@ -327,7 +327,24 @@ Không thay đổi scheduler, quota policy, profile routing, raw Markdown respon
 - Evidence: `output/phase41-capability-1796033771576.jsonl`, `output/phase41-capability-e2e-1796033862765.jsonl`.
 - Chi tiết tại [Troubleshooting 127](troubleshooting/127-chatgpt-free-plus-capability-verification.md).
 
-Tiếp theo: kiểm thử attachment, chạy lại B03, B04, B05; bổ sung B01, B02B và B06 còn thiếu. Chạy benchmark từ PowerShell độc lập, tránh controller traffic trong recording.
+**Attachment regression — Phase 4.2:**
+
+- Cold turn với một ảnh: HTTP 200, nhận diện chính xác marker, duration 22740 ms.
+- Resume với hai ảnh: HTTP 502.
+- Diagnostic xác nhận selector chọn nhầm camera input không hỗ trợ multiple.
+- Đã sửa selector và kiểm tra capability của file chooser trước khi upload batch.
+- Offline regression: 32 PASS, 0 FAIL, 273 assertions.
+- TypeScript typecheck và Git diff check: PASS.
+- Live regression sau bản sửa: PASS 6/6 requests qua hai lần restart Launcher/Gateway.
+- Lần 1 (PID 6888): một ảnh 25782 ms, hai ảnh 17552 ms, ba ảnh 17994 ms.
+- Lần 2 (PID 32664): một ảnh 26069 ms, hai ảnh 18802 ms, ba ảnh 16997 ms.
+- HTTP 200 toàn bộ, exact match 12/12 marker, đúng thứ tự ảnh và đúng conversation ID trong từng đợt.
+- Không tái diễn lỗi camera input không hỗ trợ multiple, không có retry từ client.
+- Evidence: `output/phase42-attachment-1796034968226.jsonl`, `output/phase42-attachment-retest-1796035343417.jsonl`.
+- Phạm vi nghiệm thu: raw API `/v2/responses`, profile Plus `default`. Chưa xác minh attachment qua Codex CLI, Free profile hoặc browser-level duplicate upload/submit trace.
+- Chi tiết tại [Troubleshooting 128](troubleshooting/128-chatgpt-multiple-image-camera-input-selection.md).
+
+Tiếp theo: hoàn tất nghiệm thu attachment qua Codex CLI nếu cần; chạy lại B03, B04, B05 và bổ sung B01, B02B, B06 còn thiếu. Chạy benchmark từ PowerShell độc lập, tránh controller traffic trong recording.
 
 ### Kiểm thử Performance CLI
 

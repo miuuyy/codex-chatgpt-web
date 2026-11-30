@@ -1095,6 +1095,96 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
     expect(pollStep).toBe(2);
   });
 
+  test("ChatGptAttachments loại input camera và yêu cầu multiple khi upload nhiều ảnh", async () => {
+    const attachments = new ChatGptAttachments();
+    const images = ["first.png", "second.png", "third.png"].map((name) => ({
+      ref: name,
+      name,
+      mimeType: "image/png",
+      dataUrl: "data:image/png;base64,AAAA",
+      buffer: Buffer.from(name),
+    }));
+    const uploaded: string[][] = [];
+    const selectors: string[] = [];
+    const page = {
+      isClosed: () => false,
+      waitForTimeout: async () => {},
+      evaluate: async () => ({ settled: true }),
+      locator: (selector: string) => {
+        selectors.push(selector);
+        return {
+          first: () => ({
+            count: async () => 1,
+            setInputFiles: async (payloads: Array<{ name: string }>) => {
+              uploaded.push(payloads.map(payload => payload.name));
+            },
+          }),
+        };
+      },
+    } as unknown as Page;
+    for (const count of [1, 2, 3]) {
+      expect(await attachments.attachImages(
+        page,
+        images.slice(0, count),
+        undefined,
+        { settlementTimeoutMs: 100, pollIntervalMs: 5 },
+      )).toBe(true);
+      const candidates = selectors[count - 1]!.split(", ");
+      for (const candidate of candidates) {
+        expect(candidate).toContain(":not([capture])");
+        expect(candidate).toContain(':not([aria-label="Take a photo"])');
+        expect(candidate).toContain(":not([disabled])");
+        expect(candidate.endsWith("[multiple]")).toBe(count > 1);
+      }
+    }
+    expect(uploaded).toEqual([
+      ["first.png"],
+      ["first.png", "second.png"],
+      ["first.png", "second.png", "third.png"],
+    ]);
+  });
+
+  test("ChatGptAttachments từ chối file chooser single-file khi upload nhiều ảnh", async () => {
+    const attachments = new ChatGptAttachments();
+    let setFilesCalls = 0;
+    let settlementCalls = 0;
+    const page = {
+      locator: (selector: string) => {
+        if (selector.includes('input[type="file"]')) {
+          return { first: () => ({ count: async () => 0 }) };
+        }
+        return {
+          first: () => ({
+            isVisible: async () => true,
+            click: async () => {},
+          }),
+          filter: () => ({
+            first: () => ({ click: async () => {} }),
+          }),
+        };
+      },
+      waitForEvent: async () => ({
+        isMultiple: () => false,
+        setFiles: async () => { setFilesCalls += 1; },
+      }),
+      evaluate: async () => {
+        settlementCalls += 1;
+        return { settled: true };
+      },
+    } as unknown as Page;
+    const images = ["first.png", "second.png"].map(name => ({
+      ref: name,
+      name,
+      mimeType: "image/png",
+      dataUrl: "data:image/png;base64,AAAA",
+      buffer: Buffer.from(name),
+    }));
+    await expect(attachments.attachImages(page, images))
+      .rejects.toThrow(/File chooser không hỗ trợ đính kèm nhiều ảnh/);
+    expect(setFilesCalls).toBe(0);
+    expect(settlementCalls).toBe(0);
+  });
+
   test("ChatGptBrowserWorker.insertPrompt không nuốt lỗi khi đính kèm ảnh thất bại", async () => {
     const worker = new ChatGptBrowserWorker();
     const helper = worker as unknown as {

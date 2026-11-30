@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **128** | ChatGPT upload nhiều ảnh lỗi HTTP 502 do chọn nhầm camera input không hỗ trợ multiple | `chatgpt`, `web`, `playwright`, `attachment` | ⏳ Chờ User Test & Confirm | [128-chatgpt-multiple-image-camera-input-selection.md](./128-chatgpt-multiple-image-camera-input-selection.md) |
 | **127** | ChatGPT Free/Plus capability readiness, xác minh model và effort sau thao tác, không cache trạng thái chưa xác minh | `chatgpt`, `web`, `playwright`, `performance`, `cache` | ⏳ Chờ User Test & Confirm | [127-chatgpt-free-plus-capability-verification.md](./127-chatgpt-free-plus-capability-verification.md) |
 | **126** | Composer mất nội dung trước khi Send; xác minh insertion và tránh click Send lặp khi timeout | `chatgpt`, `web`, `playwright`, `performance` | ⏳ Chờ User Test & Confirm | [126-chatgpt-composer-insertion-and-submit-verification.md](./126-chatgpt-composer-insertion-and-submit-verification.md) |
 | **125** | Benchmark B03 báo invalid do cửa sổ correlation trace chồng lấn; xác định duy nhất invocation owner theo khoảng thời gian thực tế | `performance`, `benchmark`, `diagnostics` | ⏳ Chờ User Test & Confirm | [125-performance-benchmark-overlapping-trace-windows.md](./125-performance-benchmark-overlapping-trace-windows.md) |

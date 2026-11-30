@@ -30,3 +30,4 @@ codex-extension/
 .agents/skills/*
 !.agents/skills/e2e-codex-cli-test/
 !.agents/skills/launcher-ui-e2e-test/
+!.agents/skills/windows-codex-cli-test
