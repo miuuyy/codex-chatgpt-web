@@ -24,6 +24,8 @@ const TIMING_FIELDS = [
   "navigationMs",
   "providerPreparationMs",
   "composerReadyMs",
+  "composerIdleMs",
+  "clipboardSetupMs",
   "modelSelectionMs",
   "baselineCaptureMs",
   "promptInsertionMs",
@@ -114,6 +116,29 @@ function sanitizeTurn(raw) {
   const attempt = nonNegative(raw.attempt);
   if (attempt !== undefined) result.attempt = attempt;
   if (typeof raw.reusedCdp === "boolean") result.reusedCdp = raw.reusedCdp;
+  if (["hit", "miss", "not-applicable"].includes(raw.capabilityCache)) {
+    result.capabilityCache = raw.capabilityCache;
+  }
+  if (
+    (result.capabilityCache === "miss" || result.capabilityCache === "not-applicable")
+    && [
+      "cold-allocation",
+      "missing-conversation",
+      "effort-mismatch",
+      "document-guard-rejected",
+      "picker-unavailable",
+      "picker-disabled",
+      "unmanaged",
+    ].includes(raw.capabilityCacheMissReason)
+  ) {
+    result.capabilityCacheMissReason = raw.capabilityCacheMissReason;
+  }
+  if (typeof raw.capabilityCacheArmed === "boolean") {
+    result.capabilityCacheArmed = raw.capabilityCacheArmed;
+  }
+  if (typeof raw.capabilityCacheCommitted === "boolean") {
+    result.capabilityCacheCommitted = raw.capabilityCacheCommitted;
+  }
   return result;
 }
 

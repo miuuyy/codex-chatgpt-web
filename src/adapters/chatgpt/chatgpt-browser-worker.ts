@@ -1,4 +1,5 @@
 import type { Locator, Page, Request } from "playwright-core";
+import { PerformanceTurnContext } from "../web/execution/performance-turn-context";
 import {
   BaseWebBrowserWorker,
   BrowserHardTimeoutError,
@@ -245,17 +246,23 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
     page: Page,
     options: ChatGptBrowserRunOptions,
   ): Promise<void> {
+    const metrics = PerformanceTurnContext.get(page);
+    const measure = <T>(field: string, operation: () => Promise<T>): Promise<T> =>
+      metrics ? metrics.measure(field, operation) : operation();
     this.assertNotAuthRedirect(page.url());
-    await this.waitForVisibleComposer(page, 20_000, options.signal);
+    await measure("composerReadyMs", () =>
+      this.waitForVisibleComposer(page, 20_000, options.signal),
+    );
 
-    await this.clipboardSalvage.setupHook(page);
-    await this.waitForComposerIdle(page, options.signal);
+    await measure("clipboardSetupMs", () => this.clipboardSalvage.setupHook(page));
+    await measure("composerIdleMs", () => this.waitForComposerIdle(page, options.signal));
 
     const target = ChatGptModelProvider.getInstance().resolveCapabilityTarget(
       options.modelSlug || CHATGPT_DEFAULT_MODEL_SLUG,
       options.reasoning,
     );
-    const capabilityResult = await this.capabilityPicker.ensureCapabilityDetailed(
+    const capabilityResult = await measure("modelSelectionMs", () =>
+      this.capabilityPicker.ensureCapabilityDetailed(
       page,
       target,
       {
@@ -271,6 +278,7 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
             }
           : {}),
       },
+      ),
     );
     if (!capabilityResult.modelSelected) {
       throw new Error(

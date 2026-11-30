@@ -11,6 +11,7 @@ function fixture(options: {
   points?: Array<{ x: number; y: number } | null>;
   onMouse?: (type: string, setState: (state: VerifiedClickState) => void) => void;
   sessionError?: Error;
+  verifyPlaywright?: () => Promise<void>;
 } = {}) {
   let state: VerifiedClickState = options.initialState ?? "ready";
   const calls: string[] = [];
@@ -56,6 +57,7 @@ function fixture(options: {
         timeoutMs: 50,
         fallbackTimeoutMs,
         signal,
+        verifyPlaywright: options.verifyPlaywright,
         readState: async () => state,
       }),
   };
@@ -71,6 +73,55 @@ describe("Shared verified CDP click fallback", () => {
   test("normal Playwright success does not create a CDP session", async () => {
     const f = fixture();
     expect(await f.click()).toBe("playwright");
+    expect(f.calls).toEqual(["playwright"]);
+  });
+
+  test("successful Playwright input with confirmed postcondition avoids CDP", async () => {
+    let verified = 0;
+    const f = fixture({
+      verifyPlaywright: async () => { verified += 1; },
+    });
+    expect(await f.click()).toBe("playwright");
+    expect(verified).toBe(1);
+    expect(f.calls).toEqual(["playwright"]);
+  });
+
+  test("acknowledged Playwright click with missing postcondition enters guarded CDP recovery", async () => {
+    const f = fixture({
+      verifyPlaywright: async () => { throw timeoutError(); },
+      onMouse(type, setState) {
+        if (type === "mouseReleased") setState("satisfied");
+      },
+    });
+    expect(await f.click()).toBe("cdp");
+    expect(f.calls.filter(call => call === "playwright")).toHaveLength(1);
+    expect(f.calls.filter(call => call === "mousePressed")).toHaveLength(1);
+    expect(f.calls.slice(-2)).toEqual(["dispose", "detach"]);
+  });
+
+  test("late postcondition after acknowledged click prevents duplicate input", async () => {
+    const f = fixture({
+      initialState: "satisfied",
+      verifyPlaywright: async () => { throw timeoutError(); },
+    });
+    expect(await f.click()).toBe("already-satisfied");
+    expect(f.calls).toEqual(["playwright"]);
+  });
+
+  test("ambiguous state after postcondition timeout refuses CDP recovery", async () => {
+    const f = fixture({
+      initialState: "unsafe",
+      verifyPlaywright: async () => { throw timeoutError(); },
+    });
+    await expect(f.click()).rejects.toThrow("Playwright click postcondition timed out");
+    expect(f.calls).toEqual(["playwright"]);
+  });
+
+  test("non-timeout postcondition failure propagates without CDP input", async () => {
+    const f = fixture({
+      verifyPlaywright: async () => { throw new Error("Target closed"); },
+    });
+    await expect(f.click()).rejects.toThrow("Target closed");
     expect(f.calls).toEqual(["playwright"]);
   });
 

@@ -110,6 +110,77 @@ describe("PerformanceBenchmarkRunner", () => {
     expect(result.reasons).toContain("same_tab_retained_reuse_not_verified");
   });
 
+  test("B03 phân biệt cache hit, miss và lượt chưa có telemetry", () => {
+    const calls = [
+      invocation("seed", 1000, 5000),
+      invocation("reuse-1", 10000, 15000),
+      invocation("reuse-2", 20000, 25000),
+      invocation("reuse-3", 30000, 35000),
+    ];
+    const traces = [
+      { threadId, traceId: "trace-a", capturedAt: 2000 },
+      { threadId, traceId: "trace-b", capturedAt: 11000 },
+      { threadId, traceId: "trace-c", capturedAt: 21000 },
+      { threadId, traceId: "trace-d", capturedAt: 31000 },
+    ];
+    const result = evaluateRecording("B03", session([
+      {
+        ...turn("trace-a", "cold"),
+        capabilityCache: "miss",
+        capabilityCacheMissReason: "cold-allocation",
+        capabilityCacheArmed: true,
+        capabilityCacheCommitted: true,
+        timings: { modelSelectionMs: 500, providerPreparationMs: 800 },
+      },
+      {
+        ...turn("trace-b", "retained"),
+        capabilityCache: "hit",
+        capabilityCacheCommitted: true,
+        timings: { modelSelectionMs: 8, providerPreparationMs: 120 },
+      },
+      {
+        ...turn("trace-c", "retained"),
+        capabilityCache: "miss",
+        capabilityCacheMissReason: "document-guard-rejected",
+        capabilityCacheArmed: false,
+        capabilityCacheCommitted: false,
+        timings: { modelSelectionMs: 400, providerPreparationMs: 700 },
+      },
+      turn("trace-d", "retained"),
+    ]), calls, traces);
+    expect(result.valid).toBe(true);
+    expect(result.groups).toMatchObject([
+      {
+        allocation: "cold",
+        medianModelSelectionMs: 500,
+        capabilityCache: {
+          hits: 0,
+          misses: 1,
+          hitRate: 0,
+          armed: 1,
+          committed: 1,
+          missReasons: { "cold-allocation": 1 },
+        },
+      },
+      {
+        allocation: "retained",
+        medianModelSelectionMs: 8,
+        p95ModelSelectionMs: 400,
+        capabilityCache: {
+          hits: 1,
+          misses: 1,
+          notApplicable: 0,
+          unreported: 1,
+          hitRate: 0.5,
+          armFailed: 1,
+          committed: 1,
+          commitFailed: 1,
+          missReasons: { "document-guard-rejected": 1 },
+        },
+      },
+    ]);
+  });
+
   test("B04 cần throttled event của đúng tab giữa warm control và resume", () => {
     const calls = [
       invocation("seed", 1000, 5000),

@@ -8,6 +8,12 @@ export interface VerifiedCdpClickOptions {
   readonly fallbackTimeoutMs?: number;
   readonly signal?: AbortSignal;
   /**
+   * Optional provider-owned verification after Playwright acknowledges input.
+   * A TimeoutError here enters the same guarded recovery path as click timeout.
+   * Resolving this callback must mean the intended UI postcondition is satisfied.
+   */
+  readonly verifyPlaywright?: () => Promise<void>;
+  /**
    * Provider-owned postcondition. "ready" must mean that repeating the
    * action is safe; unknown or ambiguous state must return "unsafe".
    */
@@ -57,8 +63,12 @@ export async function clickWithVerifiedCdpFallback(
   options: VerifiedCdpClickOptions,
 ): Promise<VerifiedClickResult> {
   assertNotAborted(options.signal);
+  let inputAcknowledged = false;
   try {
     await locator.click({ timeout: options.timeoutMs });
+    assertNotAborted(options.signal);
+    inputAcknowledged = true;
+    await options.verifyPlaywright?.();
     assertNotAborted(options.signal);
     return "playwright";
   } catch (error) {
@@ -180,7 +190,7 @@ export async function clickWithVerifiedCdpFallback(
       assertNotAborted(options.signal);
       // Preserve the original Playwright failure and provide fallback context.
       throw new Error(
-        `Playwright click timed out; CDP fallback failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+        `${inputAcknowledged ? "Playwright click postcondition timed out" : "Playwright click timed out"}; CDP fallback failed: ${cause instanceof Error ? cause.message : String(cause)}`,
         { cause: error },
       );
     } finally {

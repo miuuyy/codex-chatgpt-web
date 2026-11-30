@@ -1,4 +1,5 @@
 import type { Page } from "playwright-core";
+import { PerformanceTurnContext } from "../web/execution/performance-turn-context";
 import {
   clickWithVerifiedCdpFallback,
   type VerifiedClickState,
@@ -61,7 +62,8 @@ export class ChatGptCapabilityPicker {
     conversationKey: string,
     conversationId: string,
   ): Promise<void> {
-    await this.documentCache.commit(page, conversationKey, conversationId);
+    const committed = await this.documentCache.commit(page, conversationKey, conversationId);
+    PerformanceTurnContext.get(page)?.setCapabilityCacheCommitted(committed);
   }
 
   public async ensureCapability(
@@ -79,8 +81,13 @@ export class ChatGptCapabilityPicker {
     options?: ChatGptCapabilityEnsureOptions,
   ): Promise<ChatGptCapabilityResult> {
     const scope = options?.cacheScope;
+    const metrics = PerformanceTurnContext.get(page);
     const readiness = await this.waitForSelectorReady(page, options);
     if (readiness.kind !== "picker") {
+      metrics?.setCapabilityCacheOutcome(
+        scope ? "miss" : "not-applicable",
+        scope ? "picker-unavailable" : "unmanaged",
+      );
       if (scope) await this.invalidateDocumentCache(page);
       if (!target.isAccountDefault) {
         return {
@@ -95,6 +102,10 @@ export class ChatGptCapabilityPicker {
 
     const trigger = readiness.trigger;
     if (readiness.disabled) {
+      metrics?.setCapabilityCacheOutcome(
+        scope ? "miss" : "not-applicable",
+        scope ? "picker-disabled" : "unmanaged",
+      );
       if (scope) await this.invalidateDocumentCache(page);
       return {
         modelSelected: false,
@@ -107,6 +118,13 @@ export class ChatGptCapabilityPicker {
     const currentEffortAttr = await this.readReasoningEffortAttr(trigger);
     const cached = this.appliedByPage.get(page);
     if (scope) {
+      metrics?.setCapabilityCacheOutcome(
+        "miss",
+        !scope.launcherReused ? "cold-allocation"
+          : !scope.existingConversationId ? "missing-conversation"
+          : currentEffortAttr !== target.thinkingEffort ? "effort-mismatch"
+          : "document-guard-rejected",
+      );
       if (
         currentEffortAttr === target.thinkingEffort &&
         await this.documentCache.consume(page, scope, cacheKey, target.thinkingEffort)
@@ -116,11 +134,15 @@ export class ChatGptCapabilityPicker {
           throw new DOMException("ChatGPT capability selection aborted", "AbortError");
         }
         console.debug("[chatgpt-capability] document cache hit; picker skipped");
+        metrics?.setCapabilityCacheOutcome("hit");
         return { modelSelected: true, effortAdjusted: true };
       }
       // Never fall back to the instance-local cache for a managed browser turn.
       await this.invalidateDocumentCache(page);
       console.debug("[chatgpt-capability] document cache miss; verifying picker");
+      metrics?.setCapabilityCacheArmed(false);
+    } else {
+      metrics?.setCapabilityCacheOutcome("not-applicable", "unmanaged");
     }
     if (
       !scope &&
@@ -135,8 +157,6 @@ export class ChatGptCapabilityPicker {
 
     try {
       await this.openPicker(page, trigger, 2_000, options?.signal);
-      const menu = page.locator(CHATGPT_SELECTORS.openPickerMenu).last();
-      await menu.waitFor({ state: "visible", timeout: 2_000 });
 
       const modelOutcome = await this.ensureModelSelected(page, target);
       const effortAdjusted = modelOutcome.selected
@@ -157,7 +177,8 @@ export class ChatGptCapabilityPicker {
           // A model switch is not yet independently verified by the current
           // picker implementation. Recheck it on the next turn before caching.
           if (modelOutcome.verifiedModel === true && latestEffortAttr === target.thinkingEffort) {
-            await this.documentCache.arm(page, scope, cacheKey, latestEffortAttr);
+            const armed = await this.documentCache.arm(page, scope, cacheKey, latestEffortAttr);
+            metrics?.setCapabilityCacheArmed(armed);
           }
         } else {
           this.appliedByPage.set(page, {
@@ -211,6 +232,9 @@ export class ChatGptCapabilityPicker {
       timeoutMs,
       fallbackTimeoutMs: 4_000,
       signal,
+      verifyPlaywright: () => page.locator(CHATGPT_SELECTORS.openPickerMenu)
+        .last()
+        .waitFor({ state: "visible", timeout: timeoutMs }),
       readState: () => trigger.evaluate(
         (element, selectors): VerifiedClickState => {
           const visible = (el: Element) => {
@@ -563,7 +587,6 @@ export class ChatGptCapabilityPicker {
       }
       if (!trigger) return false;
       await this.openPicker(page, trigger, 2_500, context.signal);
-      await menu.waitFor({ state: "visible", timeout: 2_500 }).catch(() => {});
       if (!(await menu.isVisible().catch(() => false))) {
         return false;
       }
@@ -575,7 +598,6 @@ export class ChatGptCapabilityPicker {
       const reopenedTrigger = await this.findVisibleTrigger(page);
       if (reopenedTrigger) {
         await this.openPicker(page, reopenedTrigger, 2_500, context.signal);
-        await menu.waitFor({ state: "visible", timeout: 2_500 }).catch(() => {});
       }
     }
 

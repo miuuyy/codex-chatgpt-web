@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **123** | Playwright click thành công nhưng Model Picker không mở; mở rộng Verified CDP Fallback để xử lý postcondition timeout phát hiện trong Phase 3A | `chatgpt`, `web`, `playwright`, `cdp`, `performance` | ⏳ Chờ User Test & Confirm | [123-chatgpt-picker-postcondition-timeout.md](./123-chatgpt-picker-postcondition-timeout.md) |
 | **122** | ChatGPT Model Picker timeout dù visible/enabled; bổ sung Shared Verified CDP Click Fallback với kiểm tra postcondition và hit-test | `chatgpt`, `web`, `playwright`, `cdp`, `performance` | ⏳ Chờ User Test & Confirm | [122-chatgpt-model-picker-verified-cdp-fallback.md](./122-chatgpt-model-picker-verified-cdp-fallback.md) |
 | **121** | ChatGPT mở Model Picker dư thừa giữa các retained turn do cache phụ thuộc instance worker và Playwright Page | `chatgpt`, `web`, `playwright`, `cdp`, `performance` | ⏳ Chờ User Test & Confirm | [121-chatgpt-cross-turn-capability-cache.md](./121-chatgpt-cross-turn-capability-cache.md) |
 | **120** | Tự động tắt 5 chip Tools mặc định trên Google AI Studio (`Structured outputs`, `Code execution`, `Function calling`, `Grounding with Google Search`, `URL context`) cho cả Codex & Assistant | `ai-studio`, `codex`, `assistant`, `playwright` | ⏳ Chờ User Test & Confirm | [120-ai-studio-disable-default-tool-toggles.md](./120-ai-studio-disable-default-tool-toggles.md) |

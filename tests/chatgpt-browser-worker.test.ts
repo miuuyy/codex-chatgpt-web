@@ -12,6 +12,7 @@ import {
   type ChatGptResponseBaseline,
 } from "../src/adapters/chatgpt";
 import { BaseWebBrowserWorker } from "../src/adapters/web/browser";
+import { PerformanceTurnContext } from "../src/adapters/web/execution/performance-turn-context";
 
 class TestableChatGptWorker extends ChatGptBrowserWorker {
   public async callNavigate(
@@ -729,6 +730,78 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
     expect(radioClicks).toBe(0);
     expect(clicksAfterSliderless1).toBe(2);
     expect(triggerClicks).toBe(clicksAfterSliderless1);
+
+    // Kiểm tra telemetry từ picker thật, mô phỏng document cache qua Page.evaluate.
+    picker.clearCache(pageWithCheckedRadio);
+    hasEffortAttr = true;
+    viewMode = "simple";
+    menuOpen = false;
+    triggerClicks = 0;
+    let armed = false;
+    let committed = false;
+    Object.assign(pageWithCheckedRadio, {
+      evaluate: async (_fn: unknown, command: { operation: string }) => {
+        switch (command.operation) {
+          case "clear":
+            armed = false;
+            committed = false;
+            return true;
+          case "arm":
+            armed = true;
+            committed = false;
+            return true;
+          case "commit":
+            committed = armed;
+            return committed;
+          case "read": {
+            const hit = armed && committed;
+            committed = false;
+            return hit;
+          }
+          default:
+            throw new Error("Unexpected cache operation");
+        }
+      },
+    });
+    const conversationKey = "telemetry-test-key";
+    const conversationId = "telemetry-test-conversation";
+    const coldMetrics = PerformanceTurnContext.attach(pageWithCheckedRadio, performance.now());
+    try {
+      expect(await picker.ensureCapabilityDetailed(pageWithCheckedRadio, target, {
+        cacheScope: { conversationKey, launcherReused: false },
+      })).toEqual({ modelSelected: true, effortAdjusted: true });
+      await picker.commitDocumentCache(pageWithCheckedRadio, conversationKey, conversationId);
+      expect(coldMetrics.snapshot()).toMatchObject({
+        capabilityCache: "miss",
+        capabilityCacheMissReason: "cold-allocation",
+        capabilityCacheArmed: true,
+        capabilityCacheCommitted: true,
+      });
+      expect(triggerClicks).toBe(1);
+    } finally {
+      PerformanceTurnContext.detach(pageWithCheckedRadio, coldMetrics);
+    }
+
+    const retainedMetrics = PerformanceTurnContext.attach(pageWithCheckedRadio, performance.now());
+    try {
+      expect(await picker.ensureCapabilityDetailed(pageWithCheckedRadio, target, {
+        cacheScope: {
+          conversationKey,
+          existingConversationId: conversationId,
+          launcherReused: true,
+        },
+      })).toEqual({ modelSelected: true, effortAdjusted: true });
+      await picker.commitDocumentCache(pageWithCheckedRadio, conversationKey, conversationId);
+      expect(retainedMetrics.snapshot()).toMatchObject({
+        capabilityCache: "hit",
+        capabilityCacheCommitted: true,
+      });
+      expect(retainedMetrics.snapshot().capabilityCacheMissReason).toBeUndefined();
+      expect(retainedMetrics.snapshot().capabilityCacheArmed).toBeUndefined();
+      expect(triggerClicks).toBe(1);
+    } finally {
+      PerformanceTurnContext.detach(pageWithCheckedRadio, retainedMetrics);
+    }
   });
 
   test("ChatGptAttachments không nuốt lỗi timeout/fatal upload error và resolve true khi upload settled", async () => {

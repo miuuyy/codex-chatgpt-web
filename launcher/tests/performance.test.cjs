@@ -157,7 +157,20 @@ test("PerformanceStore chỉ thu thập dữ liệu trong recording và lưu l�
     allocation: "cold",
     prompt: "PRIVATE_PROMPT",
     response: "PRIVATE_RESPONSE",
-    timings: { acquireMs: 250, totalMs: 3000, unknownMs: 42, navigationMs: -1 },
+    capabilityCache: "miss",
+    capabilityCacheMissReason: "cold-allocation",
+    capabilityCacheArmed: true,
+    capabilityCacheCommitted: false,
+    timings: {
+      acquireMs: 250,
+      totalMs: 3000,
+      modelSelectionMs: 240,
+      composerReadyMs: 60,
+      composerIdleMs: 100,
+      clipboardSetupMs: 8,
+      unknownMs: 42,
+      navigationMs: -1,
+    },
   }), true);
   assert.equal(store.recordTab({
     event: "created",
@@ -170,8 +183,16 @@ test("PerformanceStore chỉ thu thập dữ liệu trong recording và lưu l�
   assert.ok(stopped.selected.endedAt);
   assert.deepEqual(stopped.selected.turns[0].timings, {
     acquireMs: 250,
+    modelSelectionMs: 240,
+    composerReadyMs: 60,
+    composerIdleMs: 100,
+    clipboardSetupMs: 8,
     totalMs: 3000,
   });
+  assert.equal(stopped.selected.turns[0].capabilityCache, "miss");
+  assert.equal(stopped.selected.turns[0].capabilityCacheMissReason, "cold-allocation");
+  assert.equal(stopped.selected.turns[0].capabilityCacheArmed, true);
+  assert.equal(stopped.selected.turns[0].capabilityCacheCommitted, false);
   const persisted = await fs.readFile(filePath, "utf8");
   assert.doesNotMatch(persisted, /PRIVATE_|unknownMs/);
 
@@ -180,6 +201,9 @@ test("PerformanceStore chỉ thu thập dữ liệu trong recording và lưu l�
   assert.equal(restoredState.recordingId, null);
   assert.equal(restoredState.selected.id, id);
   assert.equal(restoredState.selected.turns.length, 1);
+  assert.equal(restoredState.selected.turns[0].capabilityCache, "miss");
+  assert.equal(restoredState.selected.turns[0].capabilityCacheMissReason, "cold-allocation");
+  assert.equal(restoredState.selected.turns[0].capabilityCacheCommitted, false);
   assert.equal(restoredState.selected.tabEvents.length, 1);
   await restored.close();
 
@@ -323,7 +347,17 @@ test("BrowserControlServer chỉ ghi timing của lease được bắt đầu tr
     performance: {
       modelId: "gpt-6.2",
       reusedCdp: true,
-      timings: { navigationMs: 20, acquireMs: 999999 },
+      capabilityCache: "hit",
+      capabilityCacheMissReason: "PRIVATE_INVALID_REASON",
+      capabilityCacheCommitted: true,
+      timings: {
+        navigationMs: 20,
+        acquireMs: 999999,
+        modelSelectionMs: 5,
+        composerReadyMs: 12,
+        composerIdleMs: 15,
+        clipboardSetupMs: 3,
+      },
     },
   });
   assert.equal(end.status, 200);
@@ -334,6 +368,14 @@ test("BrowserControlServer chỉ ghi timing của lease được bắt đầu tr
   assert.equal(turn.providerId, "chatgpt");
   assert.equal(turn.modelId, "gpt-6.2");
   assert.equal(turn.reusedCdp, true);
+  assert.equal(turn.capabilityCache, "hit");
+  assert.equal(turn.capabilityCacheMissReason, undefined);
+  assert.equal(turn.capabilityCacheArmed, undefined);
+  assert.equal(turn.capabilityCacheCommitted, true);
+  assert.equal(turn.timings.modelSelectionMs, 5);
+  assert.equal(turn.timings.composerReadyMs, 12);
+  assert.equal(turn.timings.composerIdleMs, 15);
+  assert.equal(turn.timings.clipboardSetupMs, 3);
   assert.equal(turn.timings.slotWaitMs, 12);
   assert.equal(turn.timings.pageLoadMs, 50);
   assert.equal(turn.timings.navigationMs, 20);

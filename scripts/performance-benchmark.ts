@@ -225,6 +225,16 @@ export function evaluateRecording(
     const group = completed.filter(turn => turn.allocation === allocation);
     const timing = (key: string) => group.map(turn => object(turn.timings)[key])
       .filter((value): value is number => typeof value === "number");
+    const cacheHits = group.filter(turn => turn.capabilityCache === "hit");
+    const cacheMisses = group.filter(turn => turn.capabilityCache === "miss");
+    const cacheNotApplicable = group.filter(turn => turn.capabilityCache === "not-applicable");
+    const cacheObserved = cacheHits.length + cacheMisses.length;
+    const missReasons: Record<string, number> = {};
+    for (const turn of cacheMisses) {
+      const reason = typeof turn.capabilityCacheMissReason === "string"
+        ? turn.capabilityCacheMissReason : "unknown";
+      missReasons[reason] = (missReasons[reason] ?? 0) + 1;
+    }
     return {
       allocation, count: group.length,
       medianAcquireMs: percentile(timing("acquireMs"), 0.5),
@@ -232,6 +242,24 @@ export function evaluateRecording(
       medianTotalMs: percentile(timing("totalMs"), 0.5),
       p95TotalMs: percentile(timing("totalMs"), 0.95),
       medianModelSelectionMs: percentile(timing("modelSelectionMs"), 0.5),
+      p95ModelSelectionMs: percentile(timing("modelSelectionMs"), 0.95),
+      medianProviderPreparationMs: percentile(timing("providerPreparationMs"), 0.5),
+      medianComposerReadyMs: percentile(timing("composerReadyMs"), 0.5),
+      medianComposerIdleMs: percentile(timing("composerIdleMs"), 0.5),
+      medianClipboardSetupMs: percentile(timing("clipboardSetupMs"), 0.5),
+      medianResponseExtractionMs: percentile(timing("responseExtractionMs"), 0.5),
+      capabilityCache: {
+        hits: cacheHits.length,
+        misses: cacheMisses.length,
+        notApplicable: cacheNotApplicable.length,
+        unreported: group.length - cacheObserved - cacheNotApplicable.length,
+        hitRate: cacheObserved ? cacheHits.length / cacheObserved : null,
+        missReasons,
+        armed: group.filter(turn => turn.capabilityCacheArmed === true).length,
+        armFailed: group.filter(turn => turn.capabilityCacheArmed === false).length,
+        committed: group.filter(turn => turn.capabilityCacheCommitted === true).length,
+        commitFailed: group.filter(turn => turn.capabilityCacheCommitted === false).length,
+      },
     };
   });
   const resourceSummary = Object.fromEntries([

@@ -1,8 +1,23 @@
 import type { Page } from "playwright-core";
 
+export type CapabilityCacheOutcome = "hit" | "miss" | "not-applicable";
+
+export type CapabilityCacheMissReason =
+  | "cold-allocation"
+  | "missing-conversation"
+  | "effort-mismatch"
+  | "document-guard-rejected"
+  | "picker-unavailable"
+  | "picker-disabled"
+  | "unmanaged";
+
 export interface TurnPerformanceMetadata {
   modelId?: string;
   reusedCdp?: boolean;
+  capabilityCache?: CapabilityCacheOutcome;
+  capabilityCacheMissReason?: CapabilityCacheMissReason;
+  capabilityCacheArmed?: boolean;
+  capabilityCacheCommitted?: boolean;
   timings: Record<string, number>;
 }
 
@@ -21,6 +36,10 @@ export class PerformanceTurnContext {
   private submittedAt: number | undefined;
   private modelId: string | undefined;
   private reusedCdp: boolean | undefined;
+  private capabilityCache: CapabilityCacheOutcome | undefined;
+  private capabilityCacheMissReason: CapabilityCacheMissReason | undefined;
+  private capabilityCacheArmed: boolean | undefined;
+  private capabilityCacheCommitted: boolean | undefined;
 
   private constructor(private readonly startedAt: number) {}
 
@@ -46,6 +65,22 @@ export class PerformanceTurnContext {
 
   public setReusedCdp(value: boolean | undefined): void {
     if (typeof value === "boolean") this.reusedCdp = value;
+  }
+
+  public setCapabilityCacheOutcome(
+    outcome: CapabilityCacheOutcome,
+    reason?: CapabilityCacheMissReason,
+  ): void {
+    this.capabilityCache = outcome;
+    this.capabilityCacheMissReason = outcome === "hit" ? undefined : reason;
+  }
+
+  public setCapabilityCacheArmed(value: boolean): void {
+    this.capabilityCacheArmed = value;
+  }
+
+  public setCapabilityCacheCommitted(value: boolean): void {
+    this.capabilityCacheCommitted = value;
   }
 
   public addDuration(field: string, durationMs: number): void {
@@ -81,6 +116,13 @@ export class PerformanceTurnContext {
     return {
       ...(this.modelId ? { modelId: this.modelId } : {}),
       ...(this.reusedCdp !== undefined ? { reusedCdp: this.reusedCdp } : {}),
+      ...(this.capabilityCache !== undefined ? { capabilityCache: this.capabilityCache } : {}),
+      ...(this.capabilityCacheMissReason !== undefined
+        ? { capabilityCacheMissReason: this.capabilityCacheMissReason } : {}),
+      ...(this.capabilityCacheArmed !== undefined
+        ? { capabilityCacheArmed: this.capabilityCacheArmed } : {}),
+      ...(this.capabilityCacheCommitted !== undefined
+        ? { capabilityCacheCommitted: this.capabilityCacheCommitted } : {}),
       timings: { ...this.timings },
     };
   }
