@@ -64,22 +64,34 @@ export function compileBiggerContextPrompt(
   if (!supportsChatGptWebBiggerContext(parsed.modelId, mode.effort, parsed._chatgptModelFamily)) {
     return compileChatGptWebPrompt(parsed, capabilities, turnToken, options);
   }
+  let twoPartProUpload: CompiledChatGptWebPrompt | undefined;
   for (const parts of [undefined, 2, CHATGPT_BIGGER_CONTEXT_PARTS] as const) {
     // Luna only supports a separate native compaction request over multipart transport.
     if (!parts && parsed._compactionRequest && parsed.modelId === CHATGPT_WEB_LUNA_MODEL_ID) continue;
     const largest = parts === CHATGPT_BIGGER_CONTEXT_PARTS;
     try {
       const compiled = compileChatGptWebPrompt(parsed, capabilities, turnToken, {
-        ...options, experimentalMultipartParts: parts, requireCompleteHistory: !largest,
+        ...options, experimentalMultipartParts: parts, requireCompleteHistory: !largest || !!twoPartProUpload,
       });
       // Usage describes canonical history even when the retained chat only sends its latest tool
       // results. A submission must pass preflight for every size, including the largest.
-      if (!largest || purpose === "submit") {
-        checkChatGptWebTransport(compiled, parsed.modelId, mode, capabilities, parsed._chatgptModelFamily, options.multipartTransactionId);
+      if (!largest || purpose === "submit" || twoPartProUpload) {
+        const { stagingMode } = checkChatGptWebTransport(
+          compiled, parsed.modelId, mode, capabilities, parsed._chatgptModelFamily, options.multipartTransactionId,
+        );
+        // #1020: prefer smaller uploads when compaction would otherwise stage at Pro.
+        // Keep the verified two-part plan if six parts cannot carry every record at a lower effort.
+        if (parsed._compactionRequest && parts === 2 && stagingMode.effort === "max") {
+          twoPartProUpload = compiled;
+          continue;
+        }
+        if (twoPartProUpload && stagingMode.effort === "max") return twoPartProUpload;
       }
       return compiled;
     } catch (error) {
-      if (largest || !(error instanceof ChatGptWebAdapterError && error.code === "context_length_exceeded")) throw error;
+      if (!(error instanceof ChatGptWebAdapterError && error.code === "context_length_exceeded")) throw error;
+      if (twoPartProUpload) return twoPartProUpload;
+      if (largest) throw error;
     }
   }
   throw new Error("No Bigger Context transport was evaluated");

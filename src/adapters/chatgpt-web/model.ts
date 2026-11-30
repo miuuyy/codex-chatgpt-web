@@ -1,6 +1,7 @@
 import {
   CHATGPT_WEB_BACKEND_MODEL,
   CHATGPT_WEB_LUNA_BACKEND_MODEL,
+  type ChatGptWebModelFamily,
 } from "../../chatgpt-web-models";
 
 export const CHATGPT_WEB_MODEL_ID = CHATGPT_WEB_BACKEND_MODEL;
@@ -20,6 +21,14 @@ export interface ChatGptWebModelMode {
   uiEffortIndex: 0 | 1 | 2 | 3 | 4 | null;
   thinkEnabled: boolean;
   localTools: boolean;
+}
+
+/** GPT-6.2 Sol has no Pro position. The Pro position in Latest selects GPT-6. */
+export function chatGptWebStagingEfforts(
+  modelId: string, capabilities: ChatGptWebCapabilities, family?: ChatGptWebModelFamily,
+): readonly ChatGptWebModelMode["effort"][] {
+  if (modelId === CHATGPT_WEB_LUNA_MODEL_ID) return ["low"];
+  return capabilities.proAvailable && family !== "6.2" ? ["low", "medium", "max"] : ["low", "medium"];
 }
 
 export function resolveChatGptWebModelMode(

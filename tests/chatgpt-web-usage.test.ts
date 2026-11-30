@@ -283,3 +283,39 @@ test("the selected multipart transaction ID counts toward the GPT-6 Plus ceiling
   expect(estimateCompiledChatGptWebInputTokens(candidate, parsed.modelId, id)).toBeGreaterThanOrEqual(120_000);
   expect(() => compileBiggerContextPrompt(parsed, caps, undefined, { multipartTransactionId: id })).toThrow("120,000-token six-part ceiling");
 }, 30_000);
+
+test("Pro compaction keeps all records across smaller uploads when two parts need Pro for staging (#1020)", () => {
+  for (const [family, effort] of [["6", "max"], ["6.2", "high"]] as const) {
+    const parsed = request("");
+    parsed._chatgptModelFamily = family;
+    parsed._compactionRequest = true;
+    parsed.options.reasoning = effort;
+    parsed.context.messages = Array.from({ length: 12 }, (_, i) => ({
+      role: "user", content: `record ${i}\n` + " ".repeat(190_000), timestamp: i,
+    }));
+    const mode = resolveChatGptWebModelMode(parsed.modelId, effort, capabilities);
+    const compiled = compileBiggerContextPrompt(parsed, capabilities);
+    expect(compiled.multipart?.parts).toHaveLength(6);
+    expect(compiled.trimmedCompactionMessages).toBeUndefined();
+    expect(compiled.multipart!.parts.flatMap(part => JSON.parse(part).records).map(r => r.message.content))
+      .toEqual(parsed.context.messages.map(r => r.content));
+    expect(checkChatGptWebTransport(compiled, parsed.modelId, mode, capabilities, family).stagingMode.effort).toBe("low");
+    expect(estimateChatGptWebUsage(parsed, {}, capabilities, true).inputTokens)
+      .toBe(estimateCompiledChatGptWebInputTokens(compiled, parsed.modelId));
+  }
+}, 60_000);
+
+test("compaction keeps a complete two-part plan for an indivisible record that needs Pro staging", () => {
+  const parsed = request(" ".repeat(600_000));
+  parsed._compactionRequest = true;
+  parsed._chatgptModelFamily = "6";
+  const compiled = compileBiggerContextPrompt(parsed, capabilities);
+  expect(compiled.multipart?.parts).toHaveLength(2);
+  expect(compiled.trimmedCompactionMessages).toBeUndefined();
+  const messages = compiled.multipart!.parts.flatMap(part => JSON.parse(part).records);
+  expect(messages.map(record => record.message.content)).toEqual(parsed.context.messages.map(record => record.content));
+  const mode = resolveChatGptWebModelMode(parsed.modelId, "high", capabilities);
+  expect(checkChatGptWebTransport(compiled, parsed.modelId, mode, capabilities, "6").stagingMode.effort).toBe("max");
+  expect(() => resolveChatGptWebMultipartStagingMode(parsed.modelId, capabilities, 5000, 600_000, "6.2"))
+    .toThrow("No ChatGPT effort available");
+}, 30_000);
