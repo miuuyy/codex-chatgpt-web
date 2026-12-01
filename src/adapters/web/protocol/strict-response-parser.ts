@@ -555,8 +555,57 @@ function parsePatchToolCall(
 const SPLIT_ENVELOPE_GAP_REGEX = /^(?:\s*`{3,}[\w-]*)*\s*$/;
 const SPLIT_ENVELOPE_BLOCK_REGEX = /<webResponse>([\s\S]*?)<\/webResponse>/g;
 const COMMENTARY_TAG_REGEX = /<\/?commentary\s*>/gi;
-/** Tool frame hợp lệ phải bắt đầu ở đầu dòng; nhắc tên thẻ giữa câu/inline code không bị coi là frame. */
-const LINE_START_TOOL_FRAME_REGEX = /(^|\n)[ \t]*(?=<tool_call>|<custom_tool_call name="apply_patch">)/;
+
+/**
+ * Tìm tool frame đầu tiên nằm ngoài Markdown fenced code block.
+ * Các ví dụ XML trong ```xml ... ``` chỉ là nội dung tài liệu.
+ */
+function findFirstLineStartToolFrameOutsideMarkdownCode(content: string): number {
+  const lines = content.split(/\r?\n/);
+  let activeFence: { char: "`" | "~"; length: number } | null = null;
+  let lineOffset = 0;
+
+  for (const line of lines) {
+    if (activeFence) {
+      const closeMatch = line.match(/^\s*(`{3,}|~{3,})\s*$/);
+      if (
+        closeMatch &&
+        closeMatch[1][0] === activeFence.char &&
+        closeMatch[1].length >= activeFence.length
+      ) {
+        activeFence = null;
+      }
+    } else {
+      const fenceMatch = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
+
+      if (fenceMatch) {
+        const marker = fenceMatch[1];
+        const info = fenceMatch[2] || "";
+
+        if (marker[0] !== "`" || !info.includes("`")) {
+          activeFence = {
+            char: marker[0] as "`" | "~",
+            length: marker.length,
+          };
+        }
+      } else {
+        const frameMatch =
+          /^[ \t]*(?=<tool_call>|<custom_tool_call name="apply_patch">)/.exec(line);
+
+        if (frameMatch) {
+          return lineOffset + frameMatch[0].length;
+        }
+      }
+    }
+
+    lineOffset += line.length;
+    if (lineOffset < content.length) {
+      lineOffset += content.startsWith("\r\n", lineOffset) ? 2 : 1;
+    }
+  }
+
+  return -1;
+}
 
 /**
  * Gộp trường hợp model tách phản hồi thành nhiều khối `<webResponse>` liên tiếp
@@ -701,10 +750,9 @@ export function parseStrictWebResponse(rawResponse: string): StrictWebResponseRe
   let sawToolFrame = false;
   let commentary: string | undefined;
 
-  // Tách commentary: văn bản đứng trước tool frame đầu tiên (bắt đầu ở đầu dòng).
-  const firstFrameMatch = LINE_START_TOOL_FRAME_REGEX.exec(content);
-  if (firstFrameMatch) {
-    const frameStart = firstFrameMatch.index + firstFrameMatch[0].length;
+  // Tách commentary: chỉ nhận tool frame nằm ngoài Markdown fenced code block.
+  const frameStart = findFirstLineStartToolFrameOutsideMarkdownCode(content);
+  if (frameStart >= 0) {
     const leading = content.slice(0, frameStart);
     if (leading.trim()) {
       if (detectReservedControlMarkers(stripMarkdownCode(leading)).length > 0) {
