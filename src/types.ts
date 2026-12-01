@@ -190,7 +190,7 @@ export interface CodexProviderContinuationState {
 export type AdapterEvent =
   | { type: "heartbeat" }
   | { type: "text_delta"; text: string; phase?: CodexMessagePhase }
-  | { type: "thinking_delta"; thinking: string }
+  | { type: "thinking_delta"; thinking: string; forceVisibleSummary?: boolean }
   // Opaque signed-reasoning metadata preserved when it appears in a Codex history.
   | { type: "thinking_signature"; signature: string }
   | { type: "redacted_thinking"; data: string }

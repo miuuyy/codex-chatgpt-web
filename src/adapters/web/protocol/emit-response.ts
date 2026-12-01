@@ -60,13 +60,13 @@ export function emitWebProtocolResponse(
     return;
   }
 
-  // Commentary (preamble) trước tool call được phát thành message `phase: "commentary"`
-  // để Codex CLI hiển thị đúng dạng ghi chú tiến độ thay vì final answer.
+  // Commentary (preamble) trước tool call được phát thành reasoning summary (`thinking_delta`)
+  // để Codex hiển thị tiến độ khi đang xử lý và tự động collapse khi ra final answer.
   if (result.commentary) {
     emit({
-      type: "text_delta",
-      text: result.commentary,
-      phase: "commentary",
+      type: "thinking_delta",
+      thinking: result.commentary,
+      forceVisibleSummary: true,
     });
   }
 

@@ -150,7 +150,7 @@ Bạn quan sát trực tiếp hình ảnh đính kèm để phân tích giao di�
 export function buildShortOutputFormatAnchor(): string {
   return `---
 Format bắt buộc: bọc toàn bộ phản hồi trong DUY NHẤT 1 khối codeblock chứa đúng 1 cặp thẻ \`<webResponse>...</webResponse>\`.
-- Khi cần gọi tool: xuất các thẻ \`<tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` bên trong \`<webResponse>\`. Muốn ghi chú tiến độ thì đặt ngắn gọn trong 1 thẻ \`<commentary>...</commentary>\` ở đầu, trước mọi tool call; không viết chữ chen giữa/sau tool call và không mở quá 1 khối \`<webResponse>\` trong cùng một lượt.
+- Khi cần gọi tool: đặt các thẻ \`<tool_call>\` / \`<custom_tool_call name="apply_patch">\` trong đúng 1 \`<webResponse>\` (tùy chọn 1 \`<commentary>\` ngắn ở đầu); cấm viết chữ sau tool call (kể cả câu chờ \`<tool_result>\`) hay mở thêm \`<webResponse>\`.
 - Chỉ viết văn bản Markdown thuần bên trong \`<webResponse>\` ở lượt trả lời cuối cùng khi không còn gọi bất kỳ tool nào.`;
 }
 

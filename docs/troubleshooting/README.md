@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **136** | Parse nhầm 3 khối `<webResponse>` ngăn bởi fence dính (`rp_f2e85c6a`) và chuyển `commentary` sang `reasoning` summary | `web`, `bridge`, `protocol` | ⏳ Chờ User Test & Confirm | [136-multiple-webresponse-glued-fence-and-reasoning-commentary.md](./136-multiple-webresponse-glued-fence-and-reasoning-commentary.md) |
 | **135** | Nút Copy ChatGPT ẩn do `content-visibility: hidden` khiến rơi sang DOM/Turndown và Response Parser log luôn ghi `source: "web"` | `chatgpt`, `web`, `diagnostics` | ⏳ Chờ User Test & Confirm | [135-chatgpt-copy-button-content-visibility-hidden.md](./135-chatgpt-copy-button-content-visibility-hidden.md) |
 | **134** | Structured JSON Schema xuất JSON trần bị Turndown chèn `\` cuối dòng và `&#x20;` gây `INVALID_JSON_SCHEMA_OUTPUT` | `web`, `assistant`, `prompt`, `protocol` | ⏳ Chờ User Test & Confirm | [134-structured-json-codeblock-and-turndown-hardbreak.md](./134-structured-json-codeblock-and-turndown-hardbreak.md) |
 | **133** | Lỗi parse Structured JSON Schema (`INVALID_JSON_SCHEMA_OUTPUT`) và lỗi hậu kiểm validation không ghi vào Response Parse Diagnostics | `web`, `assistant`, `diagnostics` | ⏳ Chờ User Test & Confirm | [133-structured-json-and-validation-errors-missing-from-response-parse-log.md](./133-structured-json-and-validation-errors-missing-from-response-parse-log.md) |

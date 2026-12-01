@@ -834,4 +834,101 @@ describe("real-world commentary and split-envelope cases", () => {
       expect(result.calls[0]?.arguments?.input).toContain('<script src="script.js"></script>');
     }
   });
+
+  test("từ chối fail-closed MULTIPLE_RESPONSE_ENVELOPES khi 3 khối webResponse bị ngăn bởi fence dính (rp_f2e85c6a)", () => {
+    const raw = [
+      "````markdown",
+      "<webResponse>",
+      "Đã kiểm tra `docs/troubleshooting/`: dự án có lịch sử xử lý lỗi khá phong phú.",
+      "</webResponse>",
+      "``````xml",
+      "<webResponse>",
+      "<tool_call>",
+      '{"name":"exec_command","arguments":{"cmd":"git status --short"}}',
+      "</tool_call>",
+      "</webResponse>",
+      "``````xml",
+      "<webResponse>",
+      "Mình đang chờ kết quả Git status. Bạn gửi lại thẻ `<tool_result>` nhé.",
+      "</webResponse>",
+      "````",
+    ].join("\n");
+
+    const result = parseStrictWebResponse(raw);
+    expect(result.kind).toBe("protocol_error");
+    if (result.kind === "protocol_error") {
+      expect(result.code).toBe("MULTIPLE_RESPONSE_ENVELOPES");
+    }
+  });
+
+  test("từ chối MULTIPLE_RESPONSE_ENVELOPES khi có chữ chen giữa hai khối webResponse", () => {
+    const raw = [
+      "````markdown",
+      "<webResponse>",
+      "Bước 1 hoàn tất.",
+      "</webResponse>",
+      "Và bước tiếp theo là:",
+      "<webResponse>",
+      '<tool_call>{"name":"exec_command","arguments":{"cmd":"git status"}}</tool_call>',
+      "</webResponse>",
+      "````",
+    ].join("\n");
+
+    const result = parseStrictWebResponse(raw);
+    expect(result.kind).toBe("protocol_error");
+    if (result.kind === "protocol_error") {
+      expect(result.code).toBe("MULTIPLE_RESPONSE_ENVELOPES");
+    }
+  });
+
+  test("ẩn khối <commentary> (đơn dòng và đa dòng) trong final_answer nhưng giữ nguyên ví dụ trong code", () => {
+    const raw = [
+      "````markdown",
+      "<webResponse>",
+      "<commentary>Đang tổng hợp kết quả cuối cùng.</commentary>",
+      "",
+      "<commentary>",
+      "Ghi chú nhiều dòng",
+      "không được phép rò ra final answer.",
+      "</commentary>",
+      "",
+      "# Kết quả kiểm tra",
+      "",
+      "Không phát hiện lỗi nào.",
+      "",
+      "Lưu ý thẻ `<commentary>inline</commentary>` vẫn giữ trong inline code.",
+      "",
+      "```xml",
+      "<commentary>Giữ nguyên trong code block</commentary>",
+      "```",
+      "</webResponse>",
+      "````",
+    ].join("\n");
+
+    const result = parseStrictWebResponse(raw);
+    expect(result.kind).toBe("final_answer");
+    if (result.kind === "final_answer") {
+      expect(result.content).not.toContain("Đang tổng hợp kết quả cuối cùng");
+      expect(result.content).not.toContain("không được phép rò ra final answer");
+      expect(result.content).toContain("# Kết quả kiểm tra");
+      expect(result.content).toContain("`<commentary>inline</commentary>`");
+      expect(result.content).toContain("<commentary>Giữ nguyên trong code block</commentary>");
+    }
+  });
+
+  test("final_answer vẫn không rỗng nếu model lỡ bọc toàn bộ câu trả lời trong <commentary>", () => {
+    const raw = [
+      "````markdown",
+      "<webResponse>",
+      "<commentary>Đây là câu trả lời duy nhất.</commentary>",
+      "</webResponse>",
+      "````",
+    ].join("\n");
+
+    const result = parseStrictWebResponse(raw);
+    expect(result.kind).toBe("final_answer");
+    if (result.kind === "final_answer") {
+      expect(result.content).toBe("Đây là câu trả lời duy nhất.");
+    }
+  });
 });

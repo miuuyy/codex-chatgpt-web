@@ -554,7 +554,11 @@ function parsePatchToolCall(
 /** Khoảng trống hợp lệ giữa các envelope bị tách: chỉ whitespace và dòng fence markdown (``` / ````markdown). */
 const SPLIT_ENVELOPE_GAP_REGEX = /^(?:\s*`{3,}[\w-]*)*\s*$/;
 const SPLIT_ENVELOPE_BLOCK_REGEX = /<webResponse>([\s\S]*?)<\/webResponse>/g;
+const SIBLING_ENVELOPE_REGEX =
+  /<\/webResponse>(?:\s*(?:`{3,}|~{3,})[\w-]*)*\s*<webResponse>/;
 const COMMENTARY_TAG_REGEX = /<\/?commentary\s*>/gi;
+const COMMENTARY_OPEN_REGEX = /<commentary\s*>/i;
+const COMMENTARY_CLOSE_REGEX = /<\/commentary\s*>/i;
 
 /**
  * Tìm tool frame đầu tiên nằm ngoài Markdown fenced code block.
@@ -645,6 +649,55 @@ function mergeSplitResponseEnvelopes(rawResponse: string): string | null {
   ].join("\n");
 }
 
+/**
+ * Phát hiện thẻ đóng `</webResponse>` đứng riêng một dòng ngoài code fence
+ * khi phía sau vẫn còn `<webResponse>` (bị ngăn bằng fence dính hoặc chữ chen giữa).
+ */
+function hasStandaloneEnvelopeCloseBeforeReopen(content: string): boolean {
+  const lines = content.split(/\r?\n/);
+  let activeFence: { char: "`" | "~"; length: number } | null = null;
+  let lineOffset = 0;
+
+  for (const line of lines) {
+    if (activeFence) {
+      const closeMatch = line.match(/^\s*(`{3,}|~{3,})\s*$/);
+      if (
+        closeMatch &&
+        closeMatch[1][0] === activeFence.char &&
+        closeMatch[1].length >= activeFence.length
+      ) {
+        activeFence = null;
+      }
+    } else {
+      const fenceMatch = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
+      if (fenceMatch) {
+        const marker = fenceMatch[1];
+        const info = fenceMatch[2] || "";
+        if (marker[0] !== "`" || !info.includes("`")) {
+          activeFence = {
+            char: marker[0] as "`" | "~",
+            length: marker.length,
+          };
+        }
+      } else if (line.trim() === ROOT_CLOSE) {
+        const lineEnd = lineOffset + line.length;
+        const nextOffset =
+          lineEnd + (content.startsWith("\r\n", lineEnd) ? 2 : 1);
+        if (content.slice(nextOffset).includes(ROOT_OPEN)) {
+          return true;
+        }
+      }
+    }
+
+    lineOffset += line.length;
+    if (lineOffset < content.length) {
+      lineOffset += content.startsWith("\r\n", lineOffset) ? 2 : 1;
+    }
+  }
+
+  return false;
+}
+
 /** Gỡ thẻ `<commentary>` nằm ngoài code span/fence và chuẩn hóa khoảng trắng. */
 function unwrapCommentary(text: string): string {
   const stripped = transformOutsideMarkdownCode(text, {
@@ -655,9 +708,97 @@ function unwrapCommentary(text: string): string {
   return stripped.replace(/\n{3,}/g, "\n\n").trim();
 }
 
-/** Final answer giữ nguyên byte-for-byte, chỉ gỡ thẻ `<commentary>` khi model lỡ dùng nó ở lượt trả lời cuối. */
+/**
+ * Xóa trọn khối `<commentary>...</commentary>` (đơn dòng hoặc đa dòng) ngoài Markdown code fence/span
+ * để commentary không hiển thị trong `final_answer`.
+ */
+function stripCommentaryBlocksOutsideMarkdownCode(content: string): string {
+  const lines = content.split(/\r?\n/);
+  const resultLines: string[] = [];
+  let activeFence: { char: "`" | "~"; length: number } | null = null;
+  let inCommentaryBlock = false;
+
+  const stripFromPlainSegment = (plain: string): string => {
+    let out = "";
+    let cursor = 0;
+
+    while (cursor < plain.length) {
+      const rest = plain.slice(cursor);
+      if (inCommentaryBlock) {
+        const closeMatch = COMMENTARY_CLOSE_REGEX.exec(rest);
+        if (!closeMatch) {
+          return out;
+        }
+        cursor += closeMatch.index + closeMatch[0].length;
+        inCommentaryBlock = false;
+      } else {
+        const openMatch = COMMENTARY_OPEN_REGEX.exec(rest);
+        if (!openMatch) {
+          out += rest;
+          break;
+        }
+        out += rest.slice(0, openMatch.index);
+        cursor += openMatch.index + openMatch[0].length;
+        inCommentaryBlock = true;
+      }
+    }
+
+    return out;
+  };
+
+  for (const line of lines) {
+    if (activeFence) {
+      const closeMatch = line.match(/^\s*(`{3,}|~{3,})\s*$/);
+      if (
+        closeMatch &&
+        closeMatch[1][0] === activeFence.char &&
+        closeMatch[1].length >= activeFence.length
+      ) {
+        activeFence = null;
+      }
+      resultLines.push(line);
+      continue;
+    }
+
+    if (!inCommentaryBlock) {
+      const fenceMatch = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
+      if (fenceMatch) {
+        const marker = fenceMatch[1];
+        const info = fenceMatch[2] || "";
+        if (marker[0] !== "`" || !info.includes("`")) {
+          activeFence = { char: marker[0] as "`" | "~", length: marker.length };
+          resultLines.push(line);
+          continue;
+        }
+      }
+    }
+
+    const startedLineInCommentary = inCommentaryBlock;
+    const wasEmptyBefore = line.trim().length === 0;
+    const transformed = mapNonCodeInLine(line, {
+      dropCode: false,
+      mapPlain: stripFromPlainSegment,
+    });
+
+    if (
+      transformed.trim().length === 0 &&
+      (startedLineInCommentary || !wasEmptyBefore)
+    ) {
+      continue;
+    }
+    resultLines.push(transformed);
+  }
+
+  return resultLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/** Final answer ẩn các khối `<commentary>...</commentary>` ngoài code, trừ trường hợp toàn bộ nội dung chỉ nằm trong `<commentary>`. */
 function normalizeFinalAnswerContent(content: string): string {
-  return /<\/?commentary\s*>/i.test(content) ? unwrapCommentary(content) : content;
+  if (!/<\/?commentary\s*>/i.test(content)) {
+    return content;
+  }
+  const stripped = stripCommentaryBlocksOutsideMarkdownCode(content);
+  return stripped.length > 0 ? unwrapCommentary(stripped) : unwrapCommentary(content);
 }
 
 /**
@@ -732,7 +873,8 @@ export function parseStrictWebResponse(rawResponse: string): StrictWebResponseRe
   const trimmedInner = inner.trim();
   const startsWithNestedEnvelope = trimmedInner.startsWith(ROOT_OPEN);
   const containsSiblingEnvelope =
-    /<\/webResponse>\s*<webResponse>/.test(trimmedInner);
+    SIBLING_ENVELOPE_REGEX.test(trimmedInner) ||
+    hasStandaloneEnvelopeCloseBeforeReopen(trimmedInner);
   if (startsWithNestedEnvelope || containsSiblingEnvelope) {
     return protocolError(rawResponse, "MULTIPLE_RESPONSE_ENVELOPES", "Mỗi lượt chỉ được chứa đúng một webResponse envelope.");
   }
