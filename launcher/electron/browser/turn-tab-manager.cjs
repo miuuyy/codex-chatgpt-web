@@ -40,7 +40,7 @@ const HIDDEN_TURN_VIEWPORT = Object.freeze({ width: 1024, height: 720 });
 const TURN_HEARTBEAT_SWEEP_MS = 5_000;
 const TURN_HEARTBEAT_TIMEOUT_MS = 60_000;
 const TURN_TAB_BOOTSTRAP_TIMEOUT_MS = 120_000;
-const RETAINED_TURN_TAB_TTL_MS = 30 * 60 * 1000;
+const RETAINED_TURN_TAB_TTL_MS = 10 * 60 * 1000;
 const WARM_TURN_THROTTLE_GRACE_MS = 90_000;
 const AI_STUDIO_REOPEN_COOLDOWN_MS = 3_000;
 
@@ -195,7 +195,7 @@ class TurnTabManager {
     maxAssistantRetainedTabs,
     freshPoolTtlMs,
     prewarmPolicy = null,
-    freshPoolEnabled = process.env.CODEX_WEB_GPT_FRESH_POOL === "1",
+    freshPoolEnabled = process.env.CODEX_WEB_GPT_FRESH_POOL !== "0",
   } = {}) {
     this.host = host;
     this.turnTabs = host.turnTabs instanceof Map ? host.turnTabs : new Map();

@@ -1656,7 +1656,7 @@ test("ending one browser turn does not stop another running tab", async () => {
   assert.equal(fixture.activeTraceId, active.traceId);
 });
 
-test("a completed keyed turn is retained for thirty minutes and preserves its acknowledgement", async () => {
+test("a completed keyed turn is retained for ten minutes and preserves its acknowledgement", async () => {
   const throttling = [];
   const tab = {
     id: "tab-retained",
@@ -1720,11 +1720,11 @@ test("a completed keyed turn is retained for thirty minutes and preserves its ac
   assert.deepEqual(throttling, [false, true]);
 
   const retainedAt = tab.lastHeartbeatAt;
-  BrowserHost.prototype.reapExpiredTurnTabs.call(fixture, retainedAt + (30 * 60 * 1000) - 1);
+  BrowserHost.prototype.reapExpiredTurnTabs.call(fixture, retainedAt + (10 * 60 * 1000) - 1);
   assert.equal(fixture.turnTabs.has(tab.id), true);
 });
 
-test("a retained browser tab expires at thirty minutes", () => {
+test("a retained browser tab expires at ten minutes", () => {
   const removed = [];
   const tab = {
     id: "tab-expired",
@@ -1741,7 +1741,7 @@ test("a retained browser tab expires at thirty minutes", () => {
     },
   };
 
-  BrowserHost.prototype.reapExpiredTurnTabs.call(fixture, 100 + (30 * 60 * 1000));
+  BrowserHost.prototype.reapExpiredTurnTabs.call(fixture, 100 + (10 * 60 * 1000));
 
   assert.deepEqual(removed, [[tab.id, false]]);
   assert.equal(fixture.turnTabs.size, 0);
@@ -3320,4 +3320,42 @@ test("TurnTabManager áp dụng FreshPrewarmPolicy backoff/memory guard và conf
   assert.equal(logs.some(entry => entry.event === "browser.fresh_pool_reaped_memory_pressure"), true);
 
   manager.destroy();
+});
+
+test("TurnTabManager bật FreshSurfacePool mặc định khi không đặt CODEX_WEB_GPT_FRESH_POOL và tắt khi =0", () => {
+  const { TurnTabManager } = require("../electron/browser/turn-tab-manager.cjs");
+  const previousFlag = process.env.CODEX_WEB_GPT_FRESH_POOL;
+  delete process.env.CODEX_WEB_GPT_FRESH_POOL;
+
+  let defaultManager = null;
+  let disabledManager = null;
+  let standaloneManager = null;
+  try {
+    const fakeHost = {
+      turnTabs: new Map(),
+      closedTurnOwners: new Map(),
+      userCancelledTurnOwners: new Map(),
+      lastClosedAtByProvider: new Map(),
+      providers: new Map([["chatgpt", { id: "chatgpt", maxSurfaces: 10, homeUrl: "https://chatgpt.com/" }]]),
+    };
+    defaultManager = new TurnTabManager(fakeHost, { standalone: false });
+    assert.equal(defaultManager.freshSurfacePool.enabled, true);
+
+    process.env.CODEX_WEB_GPT_FRESH_POOL = "0";
+    disabledManager = new TurnTabManager(fakeHost, { standalone: false });
+    assert.equal(disabledManager.freshSurfacePool.enabled, false);
+
+    delete process.env.CODEX_WEB_GPT_FRESH_POOL;
+    standaloneManager = new TurnTabManager(fakeHost, { standalone: true });
+    assert.equal(standaloneManager.freshSurfacePool.enabled, false);
+  } finally {
+    defaultManager?.destroy();
+    disabledManager?.destroy();
+    standaloneManager?.destroy();
+    if (previousFlag === undefined) {
+      delete process.env.CODEX_WEB_GPT_FRESH_POOL;
+    } else {
+      process.env.CODEX_WEB_GPT_FRESH_POOL = previousFlag;
+    }
+  }
 });

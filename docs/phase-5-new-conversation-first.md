@@ -531,7 +531,7 @@ xác minh trong Phase 5.0 trước khi triển khai.
 
 ## 16. Checklist tiếp tục (Handoff sang máy khác)
 
-- **Nhánh làm việc:** `feature/performance-metrics` (mốc code đã nghiệm thu từ commit `c6033d4`, `CODEX_WEB_GPT_FRESH_POOL` giữ mặc định OFF).
+- **Nhánh làm việc:** `feature/performance-metrics` (`CODEX_WEB_GPT_FRESH_POOL` đã bật mặc định ON qua `!== "0"`; set `CODEX_WEB_GPT_FRESH_POOL=0` làm kill switch nếu cần tắt khẩn cấp; `m365` vẫn tự động loại trừ khỏi Fresh Surface Pool mặc định; `RETAINED_TURN_TAB_TTL_MS` mặc định `10 phút` = `600_000 ms`, override được qua `CODEX_WEB_GPT_RETAINED_TTL_MS`).
 - **Lưu ý môi trường Windows:** Khi chạy `bun test ./tests` và `bun run launcher:test` ở máy chưa bật Developer Mode sẽ có 4 lỗi symlink `EPERM` đặc thù hệ điều hành (`tests/codex-route.test.ts` ×2, `tests/skills-bridge.test.ts`, `launcher/tests/runtime-host.test.cjs`); ngoài ra 0 lỗi logic.
 
 ### Việc cần làm tiếp theo
