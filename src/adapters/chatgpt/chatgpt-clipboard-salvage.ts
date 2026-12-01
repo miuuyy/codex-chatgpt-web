@@ -244,7 +244,10 @@ export class ChatGptClipboardSalvage {
     buttonSelector: string,
     token: string,
   ): Promise<Locator | null> {
-    const count = await buttonLocator.count().catch(() => 0);
+    const count =
+      typeof buttonLocator.count === "function"
+        ? await buttonLocator.count().catch(() => 0)
+        : 1;
     if (count <= 0) return null;
 
     if (await buttonLocator.isVisible().catch(() => false)) {
@@ -252,9 +255,11 @@ export class ChatGptClipboardSalvage {
     }
 
     // Thử hover vào container để ChatGPT tự mở thanh actions (--actions-opacity: 1).
-    await containerLocator.hover({ force: true, timeout: 1_500 }).catch(() => {});
-    if (await buttonLocator.isVisible().catch(() => false)) {
-      return buttonLocator;
+    if (typeof containerLocator.hover === "function") {
+      await containerLocator.hover({ force: true, timeout: 1_500 }).catch(() => {});
+      if (await buttonLocator.isVisible().catch(() => false)) {
+        return buttonLocator;
+      }
     }
 
     // ChatGPT ẩn nút Copy bằng `[@container_style(--actions-opacity:0)]:[content-visibility:hidden]`
