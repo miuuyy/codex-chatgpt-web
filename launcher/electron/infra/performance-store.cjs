@@ -18,6 +18,7 @@ const TIMING_FIELDS = [
   "sameKeyWaitMs",
   "tabAllocationMs",
   "pageLoadMs",
+  "freshPrewarmMs",
   "cdpConnectionMs",
   "pageSelectionMs",
   "workerInitializationMs",
@@ -63,6 +64,10 @@ const TAB_EVENTS = new Set([
   "throttled",
   "initialization_retry",
   "initialization_failed",
+  "fresh_prewarm_ready",
+  "fresh_prewarm_failed",
+  "fresh_prewarm_skipped",
+  "fresh_expired",
 ]);
 
 function identifier(value) {

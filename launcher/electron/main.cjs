@@ -682,6 +682,7 @@ async function start() {
   browserHost = new BrowserHost({
     window: mainWindow,
     performanceStore,
+    readProcessMetrics: () => performanceCollector.collectProcessMetrics(),
     descriptorPath: BROWSER_DESCRIPTOR_PATH,
     cdpPort,
     control: browserControl.descriptor(),

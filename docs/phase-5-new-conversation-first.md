@@ -444,7 +444,18 @@ baseline, thiếu trace hoặc chỉ có sample nhỏ.
     - Kịch bản 2 lượt cách nhau 12s: `preloadedTabs = 1` ổn định xuyên suốt 12s; Turn 2 hit `fresh_pool`, `acquireMs` giảm từ `2041.42 ms` xuống `22.77 ms` (`totalMs` `22.56s → 17.02s`), Turn Trace ghi đúng `meta.acquisitionKind: "fresh_pool"`.
     - `B02B --count 3`: `valid: true` (`1` `fresh_pool` hit `acquireMs = 14.05 ms`, `2` `cold` fallbacks do khoảng nghỉ mặc định ngắn).
     - `B05 --count 1` (concurrent waves 2 & 4): `valid: true` (`2` `fresh_pool` với `medianAcquireMs = 64.82 ms`, `medianComposerReadyMs = 49.65 ms`, `medianTotalMs = 19.10s`; `4` `cold` với `medianAcquireMs = 1914.06 ms`, `medianComposerReadyMs = 3077.29 ms`, `medianTotalMs = 23.92s`).
-- Chưa test live `CODEX_WEB_GPT_FRESH_POOL=1` cho Gemini, AI Studio và M365; feature flag vẫn giữ mặc định OFF.
+- Chưa nghiệm thu live đầy đủ `CODEX_WEB_GPT_FRESH_POOL=1` cho AI Studio (do upstream lỗi `service is unavailable` tại thời điểm đo) và cần đo lại với `RETAINED_TTL` giảm để xác định memory budget; feature flag vẫn giữ mặc định OFF (M365 đặc thù `maxSurfaces = 3` nên loại trừ khỏi Fresh Surface Pool mặc định).
+- **Kết quả đo live macOS ngày 2026-12-01 (`CODEX_WEB_GPT_FRESH_POOL=1`):**
+  - **Gemini (`gemini/4-hydrogen`, `gemini/4-neon`):** Prewarm nền thành công ở `1020–1836 ms` (`browser.fresh_prewarm_ready`); khi hit `fresh_pool`, `acquireMs` giảm từ `2419.75 ms → 25.02–39.21 ms` (`tabAllocationMs = 2.31–4.25 ms`, `pageLoadMs = 0.32–0.97 ms`) và `timeToSubmitMs` giảm từ `4399.82 ms → 1930.79–2516.05 ms` (`-43%` đến `-56%`). *(Ghi chú: các lượt test gặp sự cố riêng của Gemini Web không liên quan pool — `4-hydrogen`/`auto` trả ` ```xml ` dính `MISSING_RESPONSE_ENVELOPE`, và `4-neon` trên profile `p2` dính stall 60s ở pha chờ phản hồi trên cả `cold` lẫn `fresh_pool`).*
+  - **AI Studio (`ai-studio/gemini-4-hydrogen`, `ai-studio/gemini-4-neon`):** Chưa kích hoạt được prewarm vì upstream AI Studio lỗi `service is unavailable` / stall `230s` ở pha chờ phản hồi (`cold`).
+  - **ChatGPT (`chatgpt/gpt-6.2`, `B02B --count 2` trên macOS):** `2/2` `valid: true` (`medianAcquireMs = 2668.71 ms`, `medianTotalMs = 10.37 s`), đồng thời **`FreshPrewarmPolicy` tự động phát hiện áp lực RAM** do `retainedTabs = 4..5` (`workingSetKb` mean `2015 MB` / max `2722 MB`, `rendererWorkingSetKb` mean `1649 MB` / max `2344 MB`) nên kích hoạt `browser.fresh_prewarm_skipped` (`reason: "memory_pressure"`, `prewarmSkipped = 2`). Phát hiện này xác nhận cần benchmark giảm `Retained TTL` (`CODEX_WEB_GPT_RETAINED_TTL_MS`) trước khi đảo flag mặc định ON.
+
+**Cập nhật triển khai tiếp (Phase 5.2–5.4 code & unit tests):**
+
+- Gia cố `fresh-surface-readiness.cjs` và `fresh-surface-prewarm.cjs`: hỗ trợ Gemini `/u/<n>/app`, tránh false-positive `[role="alert"]` rỗng, bổ sung `verifyFreshTextSurfaceDetailed` trả allowlisted `reason`, và loại trừ `m365` khỏi `FRESH_TEXT_TARGETS` để M365 luôn đi luồng cold/retained chuẩn.
+- Mở rộng `scripts/performance-benchmark.ts` hỗ trợ `--provider chatgpt|gemini|ai-studio|m365`, `--model <slug>`, `--gap-seconds <n>` và thống kê pool events (`unusedExpired`, `prewarmReady`, `prewarmFailed`, `prewarmSkipped`, `medianPrewarmMs`).
+- Triển khai `FreshPrewarmPolicy` (`launcher/electron/browser/fresh-prewarm-policy.cjs`): exponential backoff theo `(providerId, profileId)` khi prewarm lỗi thật (không phạt khi bị foreground preempt/abort), guard RAM qua `readProcessMetrics` (`CODEX_WEB_GPT_FRESH_POOL_MAX_MEMORY_MB` / `CODEX_WEB_GPT_FRESH_POOL_MAX_RENDERER_MEMORY_MB`), configurable retention qua env (`CODEX_WEB_GPT_RETAINED_TTL_MS`, `CODEX_WEB_GPT_ASSISTANT_RETAINED_LIMIT`, `CODEX_WEB_GPT_WARM_GRACE_MS`, `CODEX_WEB_GPT_FRESH_POOL_TTL_MS`), và telemetry `freshPrewarmMs` + `fresh_prewarm_*` / `fresh_expired` trong `PerformanceStore`.
+- Triển khai scoped `releaseRetainedConversation` (`/v1/turn/release` lọc tùy chọn theo `provider`, `profileId`, `connectorIdentity`, `requirePersistedConversationId`) và chặn `WebTurnEngine.runManagedTurn` không gắn `conversationIntent: "new"` cho request `retain: false` (tránh title/ephemeral turn tiêu thụ fresh surface).
 
 ### Phase 5.3 — Resource policy
 
@@ -520,16 +531,17 @@ xác minh trong Phase 5.0 trước khi triển khai.
 ### Việc cần làm tiếp theo
 
 - [ ] **Merge nhánh `feature/performance-metrics` vào `main`:** Đã pass typecheck, architecture integrity (`0` cycles), builds, unit tests và 4/4 live benchmark Flag OFF trên ChatGPT. Nếu muốn merge ngay ở máy công ty hoặc máy nhà, kiểm tra `git pull --rebase` trước khi merge.
-- [ ] **Mở rộng `scripts/performance-benchmark.ts` hỗ trợ đa adapter:** Thêm CLI flags `--provider chatgpt|gemini|ai-studio|m365`, `--model <model-id>`, và `--gap-seconds <n>` (khoảng nghỉ giữa các lượt `B02B` để prewarm kịp hoàn tất), thay hardcode `MODEL` và `"chatgpt"` trong `buildCodexArgs()` / `evaluateRecording()`, kèm unit test trong `tests/performance-benchmark.test.ts`.
-- [ ] **Kiểm thử live `CODEX_WEB_GPT_FRESH_POOL=1` trên 3 adapter còn lại (Gemini, AI Studio, M365):**
-  - Chú ý đặc thù từng provider: AI Studio có reopen cooldown `3s` và BotGuard; M365 có `maxSurfaces = 3` rất chật nên cần theo dõi capacity eviction.
-  - Theo dõi log `browser.fresh_prewarm_ready` / `browser.fresh_prewarm_failed` và cập nhật selector `FRESH_TEXT_TARGETS` / `inspectFreshTextSurface` trong `launcher/electron/browser/fresh-surface-readiness.cjs` nếu DOM thực tế khác giả định.
+- [x] **Mở rộng `scripts/performance-benchmark.ts` hỗ trợ đa adapter:** Đã thêm CLI flags `--provider chatgpt|gemini|ai-studio|m365`, `--model <model-id>`, `--gap-seconds <n>`, thống kê `freshPool` (`unusedExpired`, `prewarmReady`, `prewarmFailed`, `prewarmSkipped`, `medianPrewarmMs`), kèm unit test trong `tests/performance-benchmark.test.ts`.
+- [ ] **Kiểm thử live `CODEX_WEB_GPT_FRESH_POOL=1` trên 2 adapter còn lại (Gemini, AI Studio; bỏ qua M365 theo đặc thù):**
+  - Đã loại trừ `m365` khỏi `FRESH_TEXT_TARGETS` để không chiếm 1/3 slot của M365; đã gia cố readiness Gemini `/u/<n>/app`, non-empty `[role="alert"]`, diagnostic `reason` kèm unit test.
+  - Đã chạy live trên macOS (2026-12-01): Gemini xác nhận `fresh_prewarm_ready` (`1.0–1.8s`) và `fresh_pool` hit (`acquireMs 25–39 ms`, `timeToSubmitMs -43%..-56%`); ChatGPT xác nhận `FreshPrewarmPolicy` tự chặn prewarm khi `retainedTabs = 4..5` đẩy RAM vượt `2048/1536 MB`; AI Studio chưa kích hoạt được prewarm do upstream AI Studio lỗi `service is unavailable` tại thời điểm chạy.
+  - Cần chạy lại full pass AI Studio khi upstream ổn định và test `CODEX_WEB_GPT_RETAINED_TTL_MS=300000` xem mức RAM giảm xuống có mở khóa hit rate cho pool không.
   - Kiểm tra thêm AI Studio Speech/TTS & Gemini Image không bị ảnh hưởng regression.
-- [ ] **Triển khai Phase 5.3 (Resource policy & tự động hóa thay vì thêm UI toggle):**
-  - Thử nghiệm giảm `Retained TTL` / `Assistant retained limit` / `Warm grace` tách riêng khỏi pool để cân bằng RAM.
-  - Thêm cơ chế backoff tự động khi một provider/profile liên tục fail readiness và guard RAM trước khi cân nhắc bật mặc định.
-  - Chưa đưa `CODEX_WEB_GPT_FRESH_POOL` lên Settings UI trước khi xong Phase 5.3–5.5 (nếu cần expose sau này thì nối vào `FreshSurfacePool.setEnabled(boolean)` trong `launcher/electron/browser/fresh-surface-pool.cjs`).
-- [ ] **Hoàn tất Phase 5.4–5.5 & chốt tài liệu:** Xác minh `/new` lifecycle cho Assistant/CLI, cập nhật trạng thái `✅ Đã Confirm` trong `docs/troubleshooting/README.md` cho các mục `129`–`142` sau khi nghiệm thu ổn định.
+- [x] **Triển khai nền tảng Phase 5.3 (Resource policy & tự động hóa thay vì thêm UI toggle):**
+  - Đã hỗ trợ cấu hình thử nghiệm `CODEX_WEB_GPT_RETAINED_TTL_MS`, `CODEX_WEB_GPT_ASSISTANT_RETAINED_LIMIT`, `CODEX_WEB_GPT_WARM_GRACE_MS`, `CODEX_WEB_GPT_FRESH_POOL_TTL_MS` (giữ nguyên production defaults).
+  - Đã bổ sung `FreshPrewarmPolicy` (backoff tự động khi provider/profile fail readiness liên tiếp và guard RAM trước prewarm + thu hồi khi sweep), giữ nguyên không đưa `CODEX_WEB_GPT_FRESH_POOL` lên Settings UI.
+  - Còn lại: chạy benchmark đo thực tế để chốt các giá trị candidate trước khi cân nhắc bật mặc định.
+- [ ] **Hoàn tất Phase 5.4–5.5 & chốt tài liệu:** Đã triển khai scoped `releaseRetainedConversation` + kiểm chứng `/new` lifecycle cho Assistant/CLI bằng unit tests; còn lại chạy live acceptance đa adapter & cập nhật trạng thái `✅ Đã Confirm` trong `docs/troubleshooting/README.md` cho các mục `129`–`143` sau khi nghiệm thu ổn định.
 
 ### Lệnh nhanh để test ở máy nhà (PowerShell)
 

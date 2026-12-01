@@ -348,4 +348,101 @@ describe("Assistant routes isolation & incremental streaming (/clients/assistant
     const fnCalls = output.filter((item) => item.type === "function_call" && item.name === "exec_command");
     expect(fnCalls).toHaveLength(2);
   });
+
+  test("POST /clients/assistant/v1/responses giữ /new lifecycle (thread mới, resume thread cũ, /new đổi thread mới và title ephemeral)", async () => {
+    const calls: Array<{
+      conversationKey: string;
+      isNewConversation?: boolean;
+      existingConversationId?: string;
+      retain?: boolean;
+    }> = [];
+    const adapter = createFakeStreamingAdapter(async (req) => {
+      calls.push({
+        conversationKey: req.conversationKey,
+        isNewConversation: req.isNewConversation,
+        existingConversationId: req.existingConversationId,
+        retain: req.retain,
+      });
+      return {
+        rawResponse: req.retain
+          ? "OK"
+          : '```json\n{"title":"Test","description":"Desc"}\n```',
+        conversationId: `conv-${calls.length}`,
+        launcherReused: false,
+      };
+    });
+
+    const config = { ...defaultConfig(), host: "127.0.0.1" as const, port: 0 };
+    activeServer = startServer(config, { adapterFactory: () => adapter });
+    const baseUrl = `http://127.0.0.1:${activeServer.port}`;
+    const send = (
+      threadId: string | undefined,
+      text: string,
+      extraBody: Record<string, unknown> = {},
+    ) =>
+      fetch(`${baseUrl}/clients/assistant/v1/responses`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(threadId
+            ? { "x-codex-turn-metadata": JSON.stringify({ thread_id: threadId, turn_id: `turn-${calls.length + 1}` }) }
+            : {}),
+        },
+        body: JSON.stringify({
+          model: "gemini/4-hydrogen",
+          stream: false,
+          ...(threadId
+            ? { client_metadata: { thread_id: threadId, turn_id: `turn-${calls.length + 1}` } }
+            : {}),
+          input: [{ role: "user", content: [{ type: "input_text", text }] }],
+          ...extraBody,
+        }),
+      });
+
+    await send("asst-thread-1", "Chào lượt 1");
+    await send("asst-thread-1", "Hỏi tiếp lượt 2");
+    await send("asst-thread-2", "Sau /new sang thread 2");
+    await send(
+      undefined,
+      "Provide a short title for a task: test",
+      {
+        text: {
+          format: {
+            type: "json_schema",
+            name: "codex_output_schema",
+            schema: {
+              type: "object",
+              properties: {
+                title: { type: "string" },
+                description: { type: "string" },
+              },
+              required: ["title", "description"],
+            },
+          },
+        },
+      },
+    );
+
+    expect(calls[0]).toMatchObject({
+      isNewConversation: true,
+      existingConversationId: undefined,
+      retain: true,
+    });
+    expect(calls[1]).toMatchObject({
+      conversationKey: calls[0].conversationKey,
+      isNewConversation: false,
+      existingConversationId: "conv-1",
+      retain: true,
+    });
+    expect(calls[2].conversationKey).not.toBe(calls[0].conversationKey);
+    expect(calls[2]).toMatchObject({
+      isNewConversation: true,
+      existingConversationId: undefined,
+      retain: true,
+    });
+    expect(calls[3]).toMatchObject({
+      isNewConversation: true,
+      retain: false,
+    });
+  });
 });

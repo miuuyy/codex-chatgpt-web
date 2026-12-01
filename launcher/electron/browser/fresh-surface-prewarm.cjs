@@ -3,7 +3,7 @@
 const { randomBytes } = require("node:crypto");
 const {
   matchesFreshTextTarget,
-  verifyFreshTextSurface,
+  verifyFreshTextSurfaceDetailed,
 } = require("./fresh-surface-readiness.cjs");
 
 const FRESH_PREWARM_TIMEOUT_MS = 20_000;
@@ -138,14 +138,22 @@ async function createFreshTextSurface({
 
         lifetime.throwIfAborted();
         verifying = true;
-        if (!isCurrent(documentGeneration)
-          || !await verifyFreshTextSurface(provider, contents, identity, {
-            signal: lifetime,
-            timeoutMs: 3000,
-            pollTimeoutMs: 10_000,
-            pollIntervalMs: 250,
-          })) {
-          throw new Error("Fresh surface readiness rejected");
+        if (!isCurrent(documentGeneration)) {
+          const error = new Error("Fresh surface document changed before verification");
+          error.reason = "document_changed";
+          throw error;
+        }
+        const readiness = await verifyFreshTextSurfaceDetailed(provider, contents, identity, {
+          signal: lifetime,
+          timeoutMs: 3000,
+          pollTimeoutMs: 10_000,
+          pollIntervalMs: 250,
+        });
+        if (!readiness.ready) {
+          const reason = readiness.reason || "readiness_rejected";
+          const error = new Error(`Fresh surface readiness rejected (${reason})`);
+          error.reason = reason;
+          throw error;
         }
         lifetime.throwIfAborted();
         if (!isCurrent(documentGeneration)) {

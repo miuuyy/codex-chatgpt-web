@@ -3184,3 +3184,140 @@ test("BrowserHost.deleteProviderProfile và logout xóa Chrome login profile cho
   await BrowserHost.prototype.deleteProviderProfile.call(fakeHost, "ai-studio", "p2");
   assert.deepEqual(deletedProfiles, [["ai-studio", "p2"], ["ai-studio", "p2"]]);
 });
+
+test("TurnTabManager áp dụng FreshPrewarmPolicy backoff/memory guard và configurable retention", async () => {
+  const { TurnTabManager } = require("../electron/browser/turn-tab-manager.cjs");
+  const { FreshPrewarmPolicy } = require("../electron/browser/fresh-prewarm-policy.cjs");
+  const { ChatGptBrowserProvider } = require("../electron/browser/providers/chatgpt/chatgpt-browser-provider.cjs");
+
+  const provider = new ChatGptBrowserProvider();
+  provider.configureProfiles({
+    activeProfileId: "default",
+    profiles: [{ id: "default", name: "Default", authenticated: true }],
+  });
+
+  const logs = [];
+  const removedTabs = [];
+  let memorySnapshot = { workingSetKb: 400 * 1024, rendererWorkingSetKb: 200 * 1024 };
+  let now = 10_000;
+
+  const fakeHost = {
+    provider: "chatgpt",
+    providerRegistry: {
+      has: id => id === "chatgpt",
+      get: id => (id === "chatgpt" ? provider : null),
+    },
+    turnTabs: new Map(),
+    authenticatedByProvider: { chatgpt: true },
+    lastTurnSweepAt: now,
+    readProcessMetrics: () => memorySnapshot,
+    backgroundWorkerHost: {
+      ensureReady: async () => { throw new Error("boom_prewarm"); },
+      attachView: () => true,
+      detachView: () => {},
+    },
+    removeTurnTab(tab) {
+      this.turnTabs.delete(tab.id);
+      removedTabs.push(tab.id);
+    },
+    syncViewVisibility() {},
+    publishState() {},
+    writeDescriptor() {},
+    snapshot: () => ({}),
+    logger: {
+      info: (event, payload) => logs.push({ level: "info", event, payload }),
+      warn: (event, payload) => logs.push({ level: "warn", event, payload }),
+      error: (event, payload) => logs.push({ level: "error", event, payload }),
+    },
+  };
+
+  const policy = new FreshPrewarmPolicy({
+    baseBackoffMs: 30_000,
+    maxBackoffMs: 120_000,
+    maxTotalWorkingSetMb: 1024,
+    readMemorySnapshot: () => memorySnapshot,
+    now: () => now,
+  });
+
+  const manager = new TurnTabManager(fakeHost, {
+    standalone: false,
+    freshPoolEnabled: true,
+    retainedTabTtlMs: 120_000,
+    maxAssistantRetainedTabs: 1,
+    prewarmPolicy: policy,
+  });
+  // Dọn timer sweep để test không treo event loop.
+  clearInterval(manager.turnLeaseSweep);
+  manager.turnLeaseSweep = null;
+
+  const identity = {
+    providerId: "chatgpt",
+    profileId: "default",
+    partition: provider.partition,
+    surfaceKind: "text-chat",
+    bootstrapTarget: "https://chatgpt.com/",
+  };
+
+  assert.equal(await manager.prewarmFreshSurface(identity), false);
+  assert.equal(logs.some(entry => entry.event === "browser.fresh_prewarm_failed"), true);
+  assert.equal(policy.getBackoffState("chatgpt", "default")?.consecutiveFailures, 1);
+
+  // Trong thời gian backoff, prewarm bị skip
+  assert.equal(await manager.prewarmFreshSurface(identity), false);
+  assert.equal(logs.some(entry =>
+    entry.event === "browser.fresh_prewarm_skipped" && entry.payload?.reason === "backoff"
+  ), true);
+
+  // Hết backoff nhưng vượt memory budget -> skip với reason memory_pressure
+  now += 35_000;
+  memorySnapshot = { workingSetKb: 1500 * 1024, rendererWorkingSetKb: 200 * 1024 };
+  assert.equal(await manager.prewarmFreshSurface(identity), false);
+  assert.equal(logs.some(entry =>
+    entry.event === "browser.fresh_prewarm_skipped" && entry.payload?.reason === "memory_pressure"
+  ), true);
+
+  // Configurable retained TTL & assistant retained limit
+  fakeHost.turnTabs.set("asst-old", {
+    id: "asst-old",
+    status: "ready",
+    connectorIdentity: "chatgpt:assistant",
+    lastHeartbeatAt: now - 10_000,
+  });
+  fakeHost.turnTabs.set("asst-new", {
+    id: "asst-new",
+    status: "ready",
+    connectorIdentity: "chatgpt:assistant",
+    lastHeartbeatAt: now,
+  });
+  manager.trimAssistantRetainedTabs("asst-new");
+  assert.deepEqual(removedTabs, ["asst-old"]);
+
+  fakeHost.turnTabs.set("asst-new", {
+    id: "asst-new",
+    status: "ready",
+    connectorIdentity: "chatgpt:assistant",
+    lastHeartbeatAt: now - 120_000,
+  });
+  fakeHost.lastTurnSweepAt = now;
+  await manager.reapExpiredTurnTabs(now);
+  assert.deepEqual(removedTabs, ["asst-old", "asst-new"]);
+
+  // Khi đang có entry available trong pool và RAM vượt ngưỡng -> sweep thu hồi pool
+  const disposed = [];
+  const res = manager.freshSurfacePool.reserve(identity);
+  manager.freshSurfacePool.publish(res.token, {
+    dispose: () => disposed.push("disposed"),
+  }, {
+    verified: true,
+    identity,
+    documentGeneration: "doc-1",
+  });
+  assert.equal(manager.freshSurfacePool.count(), 1);
+  fakeHost.lastTurnSweepAt = now;
+  await manager.reapExpiredTurnTabs(now + 100);
+  assert.equal(manager.freshSurfacePool.count(), 0);
+  assert.deepEqual(disposed, ["disposed"]);
+  assert.equal(logs.some(entry => entry.event === "browser.fresh_pool_reaped_memory_pressure"), true);
+
+  manager.destroy();
+});

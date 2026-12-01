@@ -463,4 +463,34 @@ test("PerformanceStore, BrowserControlServer và collector ghi nhận acquisitio
   assert.equal(selected.turns[1].allocation, "fresh_pool");
   assert.equal(selected.turns[1].acquisitionKind, undefined);
   assert.equal(selected.turns[1].conversationIntent, undefined);
+
+  assert.equal(store.recordTab({
+    event: "fresh_prewarm_ready",
+    providerId: "gemini",
+    profileId: "default",
+    timings: { freshPrewarmMs: 4120.5 },
+  }), true);
+  assert.equal(store.recordTab({
+    event: "fresh_prewarm_failed",
+    providerId: "gemini",
+    profileId: "default",
+    timings: { freshPrewarmMs: 1200 },
+  }), true);
+  assert.equal(store.recordTab({
+    event: "fresh_prewarm_skipped",
+    providerId: "gemini",
+    profileId: "default",
+  }), true);
+  assert.equal(store.recordTab({
+    event: "fresh_expired",
+    providerId: "chatgpt",
+    profileId: "default",
+  }), true);
+
+  const afterPoolEvents = await store.snapshot();
+  assert.deepEqual(
+    afterPoolEvents.selected.tabEvents.slice(-4).map(item => item.event),
+    ["fresh_prewarm_ready", "fresh_prewarm_failed", "fresh_prewarm_skipped", "fresh_expired"],
+  );
+  assert.equal(afterPoolEvents.selected.tabEvents.at(-4).timings.freshPrewarmMs, 4120.5);
 });

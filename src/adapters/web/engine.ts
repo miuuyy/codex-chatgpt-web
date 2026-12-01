@@ -1530,7 +1530,10 @@ export class WebTurnEngine {
           ...(request.connectorIdentity ? { connectorIdentity: request.connectorIdentity } : {}),
           conversationIntent: effectiveExistingId || request.isNewConversation === false
             ? "resume"
-            : request.isNewConversation === true && !forceNewConversation && failoverAttempt === 0
+            : request.isNewConversation === true
+              && request.retain !== false
+              && !forceNewConversation
+              && failoverAttempt === 0
               ? "new"
               : "unknown",
           ...(initialUrl ? { initialUrl } : {}),

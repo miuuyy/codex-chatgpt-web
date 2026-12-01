@@ -1711,4 +1711,80 @@ describe("WebTurnEngine & WebProviderAdapter Contract Tests", () => {
       totalTokens: 24_832,
     });
   });
+
+  test("28. WebTurnEngine.runManagedTurn phân biệt conversationIntent cho /new, resume và ephemeral retain=false", async () => {
+    const recordedIntents: Array<string | undefined> = [];
+    const ops = {
+      resolveDescriptorPath: () => "/tmp/fake-descriptor.json",
+      startTurn: async ({ activity }: { activity: { conversationIntent?: "new" | "resume" | "unknown" } }) => {
+        recordedIntents.push(activity.conversationIntent);
+        return {
+          surfaceId: "surface-1",
+          conversationId: undefined,
+          reused: false,
+          connectorBound: false,
+          connection: { page: {} as any } as any,
+        };
+      },
+      endTurn: async () => {},
+      heartbeatTurn: async () => {},
+      closeTurn: async () => {},
+    };
+
+    const engine = new WebTurnEngine(
+      {
+        id: "gemini",
+        assistantName: "Gemini",
+        logPrefix: "gemini-adapter",
+        policies: { manageLauncherLeaseInEngine: true },
+        conversation: { resolveConversationKey: () => "unused" },
+        browser: {
+          launcherProviderId: "gemini",
+          executeTurn: async () => ({
+            rawResponse: "````markdown\n<webResponse>\nOK\n</webResponse>\n````",
+            conversationId: "conv-1",
+          }),
+        },
+      },
+      undefined,
+      ops,
+    );
+
+    await engine.runManagedTurn(
+      {
+        modelId: "gemini/4-hydrogen",
+        prompt: "Chào bạn",
+        conversationKey: "a".repeat(64),
+        connectorIdentity: "gemini:assistant",
+        isNewConversation: true,
+        retain: true,
+      },
+      { headers: new Headers() },
+    );
+    await engine.runManagedTurn(
+      {
+        modelId: "gemini/4-hydrogen",
+        prompt: "Tiếp tục nhé",
+        conversationKey: "a".repeat(64),
+        connectorIdentity: "gemini:assistant",
+        existingConversationId: "conv-1",
+        isNewConversation: false,
+        retain: true,
+      },
+      { headers: new Headers() },
+    );
+    await engine.runManagedTurn(
+      {
+        modelId: "gemini/4-hydrogen",
+        prompt: "Đặt tiêu đề",
+        conversationKey: "b".repeat(64),
+        connectorIdentity: "gemini:assistant",
+        isNewConversation: true,
+        retain: false,
+      },
+      { headers: new Headers() },
+    );
+
+    expect(recordedIntents).toEqual(["new", "resume", "unknown"]);
+  });
 });

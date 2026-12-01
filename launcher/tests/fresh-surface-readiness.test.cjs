@@ -6,13 +6,13 @@ const {
   resolveFreshTextTarget,
   matchesFreshTextTarget,
   verifyFreshTextSurface,
+  verifyFreshTextSurfaceDetailed,
 } = require("../electron/browser/fresh-surface-readiness.cjs");
 
 const targets = {
   chatgpt: "https://chatgpt.com/",
   gemini: "https://gemini.google.com/app",
   "ai-studio": "https://aistudio.google.com/prompts/new_chat?model=gemini-4-hydrogen",
-  m365: "https://m365.cloud.microsoft/chat",
 };
 
 function fixture(providerId = "chatgpt") {
@@ -232,4 +232,70 @@ test("Background prewarm poll waits for SPA hydration and stops early on abort o
     false,
   );
   assert.equal(abortAttempts, 1);
+});
+
+test("M365 is excluded from Fresh Pool by default and Gemini /u/<index>/app paths resolve across redirects", () => {
+  assert.equal(resolveFreshTextTarget("m365", "https://m365.cloud.microsoft/chat"), null);
+  assert.equal(resolveFreshTextTarget("m365", "https://copilot.cloud.microsoft/chat"), null);
+  assert.equal(
+    matchesFreshTextTarget("m365", "https://m365.cloud.microsoft/chat", "https://m365.cloud.microsoft/chat"),
+    false,
+  );
+
+  assert.equal(
+    resolveFreshTextTarget("gemini", "https://gemini.google.com/u/0/app"),
+    "https://gemini.google.com/app",
+  );
+  assert.equal(
+    matchesFreshTextTarget("gemini", "https://gemini.google.com/app", "https://gemini.google.com/u/1/app/"),
+    true,
+  );
+  assert.equal(
+    resolveFreshTextTarget("gemini", "https://gemini.google.com/u/0/app/abc123456"),
+    null,
+  );
+});
+
+test("verifyFreshTextSurfaceDetailed returns allowlisted diagnostic reasons", async () => {
+  const unauth = fixture("chatgpt");
+  unauth.state.auth.authenticated = false;
+  assert.deepEqual(
+    await verifyFreshTextSurfaceDetailed(unauth.provider, unauth.contents, unauth.identity),
+    { ready: false, reason: "auth_unauthenticated" },
+  );
+
+  const missingComposer = fixture("ai-studio");
+  missingComposer.state.result = { url: missingComposer.state.url, ready: false, reason: "composer_missing" };
+  assert.deepEqual(
+    await verifyFreshTextSurfaceDetailed(missingComposer.provider, missingComposer.contents, missingComposer.identity),
+    { ready: false, reason: "composer_missing" },
+  );
+
+  const blocking = fixture("gemini");
+  blocking.state.result = { url: blocking.state.url, ready: false, reason: "blocking_dialog" };
+  assert.deepEqual(
+    await verifyFreshTextSurfaceDetailed(blocking.provider, blocking.contents, blocking.identity),
+    { ready: false, reason: "blocking_dialog" },
+  );
+
+  const timedOut = fixture("chatgpt");
+  timedOut.state.result = { url: timedOut.state.url, ready: false, reason: "composer_missing" };
+  assert.deepEqual(
+    await verifyFreshTextSurfaceDetailed(timedOut.provider, timedOut.contents, timedOut.identity, {
+      timeoutMs: 25,
+      pollTimeoutMs: 25,
+      pollIntervalMs: 10,
+    }),
+    { ready: false, reason: "composer_missing" },
+  );
+
+  const controller = new AbortController();
+  controller.abort(new Error("cancelled"));
+  const aborted = fixture("chatgpt");
+  assert.deepEqual(
+    await verifyFreshTextSurfaceDetailed(aborted.provider, aborted.contents, aborted.identity, {
+      signal: controller.signal,
+    }),
+    { ready: false, reason: "aborted" },
+  );
 });

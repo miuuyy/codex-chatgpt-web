@@ -207,6 +207,7 @@ class BrowserHost {
     externalChromeLogin = null,
     backgroundWorkerHost = null,
     performanceStore = null,
+    readProcessMetrics = null,
   }) {
     this.window = window;
     this.descriptorPath = descriptorPath;
@@ -217,6 +218,7 @@ class BrowserHost {
     this.helper = helper;
     this.logger = logger;
     this.performanceStore = performanceStore;
+    this.readProcessMetrics = typeof readProcessMetrics === "function" ? readProcessMetrics : null;
     this.onProviderProfilesChanged = onProviderProfilesChanged;
     this.externalChromeLogin = externalChromeLogin;
     if (profile !== "production" && profile !== "development") {
@@ -517,6 +519,9 @@ class BrowserHost {
         identity => identity.providerId === providerObj.id,
         "profile-switched",
       );
+      this.turnTabManager?.freshPrewarmPolicy?.reset(
+        identity => identity.providerId === providerObj.id,
+      );
       this._destroyManagedPrimaryView(providerObj.id);
     }
 
@@ -595,6 +600,9 @@ class BrowserHost {
     this.turnTabManager?.freshSurfacePool?.invalidate(
       identity => identity.providerId === providerObj.id && identity.profileId === normalizedId,
       "profile-deleted",
+    );
+    this.turnTabManager?.freshPrewarmPolicy?.reset(
+      identity => identity.providerId === providerObj.id && identity.profileId === normalizedId,
     );
     if (normalizedId === providerObj.getActiveProfileId() && normalizedId !== "default") {
       await this.switchProviderProfile(providerObj.id, "default");
@@ -1843,10 +1851,15 @@ class BrowserHost {
           shouldMarkSignedOut = explicitlyLoginScreen || hasCookies === false;
         }
         if (shouldMarkSignedOut) {
+          const activeProfileId = providerObj.getActiveProfileId?.() || "default";
           this.turnTabManager?.freshSurfacePool?.invalidate(
             identity => identity.providerId === providerObj.id
-              && identity.profileId === (providerObj.getActiveProfileId?.() || "default"),
+              && identity.profileId === activeProfileId,
             "authentication-lost",
+          );
+          this.turnTabManager?.freshPrewarmPolicy?.reset(
+            identity => identity.providerId === providerObj.id
+              && identity.profileId === activeProfileId,
           );
           this.authenticatedByProvider[providerObj.id] = false;
           providerObj.updateProfileAuthentication?.(providerObj.getActiveProfileId?.(), false);

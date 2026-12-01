@@ -209,3 +209,22 @@ test("Profile invalidation affects only matching unclaimed surfaces", () => {
   assert.equal(pool.claim(identity), null);
   assert.ok(pool.claim(other));
 });
+
+test("Pool stats counts unused expired available surfaces separately from manual discards", () => {
+  const { pool, advance } = fixture({ ttlMs: 100 });
+  const r1 = pool.reserve(identity);
+  pool.publish(r1.token, { id: "s1" }, readiness());
+  advance(100);
+  pool.reapExpired();
+  assert.deepEqual(pool.stats(), { entries: 0, unusedExpired: 1 });
+
+  const r2 = pool.reserve(identity);
+  pool.publish(r2.token, { id: "s2" }, readiness());
+  pool.invalidate(() => true, "manual-operation");
+  assert.deepEqual(pool.stats(), { entries: 0, unusedExpired: 1 });
+
+  const r3 = pool.reserve(identity);
+  pool.publish(r3.token, { id: "s3" }, readiness());
+  assert.ok(pool.claim(identity));
+  assert.deepEqual(pool.stats(), { entries: 0, unusedExpired: 1 });
+});

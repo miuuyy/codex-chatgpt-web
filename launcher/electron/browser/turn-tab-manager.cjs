@@ -8,9 +8,18 @@ const {
 } = require("../infra/turn-suspension.cjs");
 const { M365BrowserProvider } = require("./providers/m365/m365-browser-provider.cjs");
 const { TurnTabScheduler, TurnTabWaitTimeoutError } = require("./turn-tab-scheduler.cjs");
-const { FreshSurfacePool } = require("./fresh-surface-pool.cjs");
+const { FreshSurfacePool, DEFAULT_FRESH_POOL_TTL_MS } = require("./fresh-surface-pool.cjs");
+const { FreshPrewarmPolicy } = require("./fresh-prewarm-policy.cjs");
 const { resolveFreshTextTarget, verifyFreshTextSurface } = require("./fresh-surface-readiness.cjs");
 const { createFreshTextSurface } = require("./fresh-surface-prewarm.cjs");
+
+function parseBoundedIntegerEnv(name, min, max, fallback) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < min || parsed > max) return fallback;
+  return parsed;
+}
 
 const IDLE_BROWSER_URL = "data:text/html;charset=utf-8,%3C!doctype%20html%3E%3Chtml%3E%3Chead%3E%3Cmeta%20charset%3D%22utf-8%22%3E%3Ctitle%3ECodex%20Web%20GPT%3C%2Ftitle%3E%3C%2Fhead%3E%3Cbody%3E%3C%2Fbody%3E%3C%2Fhtml%3E#codex-web-gpt-browser-host";
 const PRIMARY_VIEW_BOOTSTRAP_TIMEOUT_MS = 10_000;
@@ -182,6 +191,10 @@ class TurnTabManager {
     slotWaitTimeoutMs,
     sameKeyWaitTimeoutMs,
     warmThrottleGraceMs,
+    retainedTabTtlMs,
+    maxAssistantRetainedTabs,
+    freshPoolTtlMs,
+    prewarmPolicy = null,
     freshPoolEnabled = process.env.CODEX_WEB_GPT_FRESH_POOL === "1",
   } = {}) {
     this.host = host;
@@ -196,8 +209,26 @@ class TurnTabManager {
     this.scheduler = host.turnTabScheduler instanceof TurnTabScheduler
       ? host.turnTabScheduler
       : new TurnTabScheduler();
+    this.freshPoolTtlMs = typeof freshPoolTtlMs === "number"
+      ? freshPoolTtlMs
+      : typeof host.freshPoolTtlMs === "number"
+        ? host.freshPoolTtlMs
+        : parseBoundedIntegerEnv(
+          "CODEX_WEB_GPT_FRESH_POOL_TTL_MS",
+          10_000,
+          300_000,
+          DEFAULT_FRESH_POOL_TTL_MS,
+        );
+    this.freshPrewarmPolicy = prewarmPolicy instanceof FreshPrewarmPolicy
+      ? prewarmPolicy
+      : new FreshPrewarmPolicy({
+        readMemorySnapshot: typeof host.readProcessMetrics === "function"
+          ? host.readProcessMetrics
+          : null,
+      });
     this.freshSurfacePool = new FreshSurfacePool({
       enabled: !standalone && freshPoolEnabled === true,
+      ttlMs: this.freshPoolTtlMs,
       dispose: surface => {
         if (typeof surface.dispose === "function") {
           surface.dispose();
@@ -209,8 +240,14 @@ class TurnTabManager {
           contents.close();
         }
       },
-      onReleased: identity => {
+      onReleased: (identity, reason) => {
         if (!this.destroyed) {
+          if (reason === "expired") {
+            this.recordPerformanceTab("fresh_expired", {
+              provider: identity.providerId,
+              profileId: identity.profileId,
+            });
+          }
           this._notifyTabReleased({
             provider: identity.providerId,
             profileId: identity.profileId,
@@ -241,7 +278,32 @@ class TurnTabManager {
       ? warmThrottleGraceMs
       : typeof host.warmThrottleGraceMs === "number"
         ? host.warmThrottleGraceMs
-        : WARM_TURN_THROTTLE_GRACE_MS;
+        : parseBoundedIntegerEnv(
+          "CODEX_WEB_GPT_WARM_GRACE_MS",
+          0,
+          300_000,
+          WARM_TURN_THROTTLE_GRACE_MS,
+        );
+    this.retainedTabTtlMs = typeof retainedTabTtlMs === "number"
+      ? retainedTabTtlMs
+      : typeof host.retainedTabTtlMs === "number"
+        ? host.retainedTabTtlMs
+        : parseBoundedIntegerEnv(
+          "CODEX_WEB_GPT_RETAINED_TTL_MS",
+          60_000,
+          3_600_000,
+          RETAINED_TURN_TAB_TTL_MS,
+        );
+    this.maxAssistantRetainedTabs = typeof maxAssistantRetainedTabs === "number"
+      ? maxAssistantRetainedTabs
+      : typeof host.maxAssistantRetainedTabs === "number"
+        ? host.maxAssistantRetainedTabs
+        : parseBoundedIntegerEnv(
+          "CODEX_WEB_GPT_ASSISTANT_RETAINED_LIMIT",
+          1,
+          10,
+          MAX_ASSISTANT_RETAINED_TABS,
+        );
     this.turnLeaseSweep = null;
     this.resumeListener = null;
 
@@ -312,7 +374,7 @@ class TurnTabManager {
       .filter(tab => tab.status === "ready" && isAssistantTab(tab) && tab.id !== keepTabId)
       .sort((left, right) => (left.lastHeartbeatAt ?? 0) - (right.lastHeartbeatAt ?? 0));
     const currentTotal = retainedAssistant.length + (keepTabId ? 1 : 0);
-    let overflow = currentTotal - MAX_ASSISTANT_RETAINED_TABS;
+    let overflow = currentTotal - this.maxAssistantRetainedTabs;
     while (overflow > 0 && retainedAssistant.length > 0) {
       const oldest = retainedAssistant.shift();
       (this.host.removeTurnTab || this.removeTurnTab).call(this.host, oldest, false);
@@ -382,11 +444,11 @@ class TurnTabManager {
       this.host.performanceStore?.recordTab({
         event,
         timestamp: Date.now(),
-        tabId: tab.id,
-        traceId: tab.traceId,
-        providerId: tab.provider,
-        profileId: tab.profileId,
-        warm,
+        tabId: tab?.id,
+        traceId: tab?.traceId,
+        providerId: tab?.provider,
+        profileId: tab?.profileId,
+        ...(tab?.id ? { warm } : {}),
         timings,
       });
     } catch {
@@ -654,6 +716,10 @@ class TurnTabManager {
 
   reapExpiredTurnTabs(now = Date.now()) {
     this.freshSurfacePool.reapExpired(now);
+    if (this.freshSurfacePool.count() > 0 && this.freshPrewarmPolicy.isUnderMemoryPressure()) {
+      this.freshSurfacePool.invalidate(() => true, "memory-pressure");
+      this.host.logger?.warn?.("browser.fresh_pool_reaped_memory_pressure");
+    }
     const cancellations = [];
     const lastSweepAt = this.host.lastTurnSweepAt;
     this.host.lastTurnSweepAt = now;
@@ -663,7 +729,7 @@ class TurnTabManager {
     }
     for (const tab of [...this.turnTabs.values()]) {
       if (tab.status === "ready") {
-        if (now - (tab.lastHeartbeatAt ?? 0) < RETAINED_TURN_TAB_TTL_MS) continue;
+        if (now - (tab.lastHeartbeatAt ?? 0) < this.retainedTabTtlMs) continue;
         (this.host.removeTurnTab || this.removeTurnTab).call(this.host, tab, false);
         continue;
       }
@@ -968,10 +1034,25 @@ class TurnTabManager {
   }
 
   async prewarmFreshSurface(identity) {
-    if (!identity) return false;
+    if (!identity || !this.freshSurfacePool.enabled || this.destroyed) return false;
+    const policyCheck = this.freshPrewarmPolicy.canPrewarm(identity.providerId, identity.profileId);
+    if (!policyCheck.allowed) {
+      this.host.logger?.info?.("browser.fresh_prewarm_skipped", {
+        providerId: identity.providerId,
+        profileId: identity.profileId,
+        reason: policyCheck.reason,
+        ...(policyCheck.retryAfterMs !== undefined ? { retryAfterMs: policyCheck.retryAfterMs } : {}),
+      });
+      this.recordPerformanceTab("fresh_prewarm_skipped", {
+        provider: identity.providerId,
+        profileId: identity.profileId,
+      });
+      return false;
+    }
     const reservation = this.reserveFreshSurface(identity);
     if (!reservation) return false;
     const { token, signal } = reservation;
+    const startedAt = performance.now();
     let surface;
     try {
       const providerObj = this.resolveProvider(identity.providerId);
@@ -1008,19 +1089,49 @@ class TurnTabManager {
         documentGeneration: surface.documentGeneration,
       });
       if (published) {
+        const freshPrewarmMs = performance.now() - startedAt;
+        this.freshPrewarmPolicy.recordSuccess(identity.providerId, identity.profileId);
+        this.recordPerformanceTab("fresh_prewarm_ready", {
+          provider: identity.providerId,
+          profileId: identity.profileId,
+        }, { freshPrewarmMs });
         this.host.logger?.info?.("browser.fresh_prewarm_ready", {
           providerId: identity.providerId,
           profileId: identity.profileId,
+          freshPrewarmMs: Math.round(freshPrewarmMs),
         });
       }
       return published;
     } catch (error) {
       surface?.dispose();
-      this.host.logger?.warn?.("browser.fresh_prewarm_failed", {
-        providerId: identity.providerId,
-        profileId: identity.profileId,
-        message: error instanceof Error ? error.message : String(error),
-      });
+      const freshPrewarmMs = performance.now() - startedAt;
+      const preempted = signal.aborted || this.destroyed || !this.freshSurfacePool.enabled;
+      const reason = typeof error?.reason === "string" ? error.reason : "prewarm_error";
+      if (!preempted) {
+        const backoff = this.freshPrewarmPolicy.recordFailure(
+          identity.providerId,
+          identity.profileId,
+          reason,
+        );
+        this.recordPerformanceTab("fresh_prewarm_failed", {
+          provider: identity.providerId,
+          profileId: identity.profileId,
+        }, { freshPrewarmMs });
+        this.host.logger?.warn?.("browser.fresh_prewarm_failed", {
+          providerId: identity.providerId,
+          profileId: identity.profileId,
+          reason,
+          consecutiveFailures: backoff.consecutiveFailures,
+          backoffMs: backoff.backoffMs,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      } else {
+        this.host.logger?.info?.("browser.fresh_prewarm_aborted", {
+          providerId: identity.providerId,
+          profileId: identity.profileId,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
       return false;
     } finally {
       this.freshSurfacePool.finish(token);
@@ -1488,6 +1599,12 @@ class TurnTabManager {
     this.syncPowerSaveBlocker();
     tab.message = status === "completed" ? "Task completed" : message || `${providerObj.displayName} turn ${status}`;
     tab.loading = false;
+    if (status === "completed" && !cancelledByUser) {
+      this.freshPrewarmPolicy.recordSuccess(
+        tab.provider || this.host?.provider || "m365",
+        tab.profileId || "default",
+      );
+    }
     if (status === "completed"
       && retain
       && tab.conversationKey

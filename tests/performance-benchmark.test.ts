@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test";
 import {
   buildCodexArgs,
   CodexBenchmarkEvents,
+  DEFAULT_MODEL_BY_PROVIDER,
   evaluateRecording,
+  resolveBenchmarkTarget,
   type BenchmarkInvocation,
 } from "../scripts/performance-benchmark";
 
@@ -429,5 +431,88 @@ describe("PerformanceBenchmarkRunner", () => {
     ]);
     expect(b03FreshSeed.valid).toBe(true);
     expect(b03FreshSeed.freshPool).toMatchObject({ hits: 1, coldFallbacks: 0, eligibleNewTurns: 1, hitRate: 1 });
+  });
+
+  test("hỗ trợ đa adapter, model mặc định/tùy chỉnh và đếm freshPool lifecycle events", () => {
+    expect(resolveBenchmarkTarget()).toEqual({
+      providerId: "chatgpt",
+      modelId: DEFAULT_MODEL_BY_PROVIDER.chatgpt,
+    });
+    expect(resolveBenchmarkTarget("gemini")).toEqual({
+      providerId: "gemini",
+      modelId: DEFAULT_MODEL_BY_PROVIDER.gemini,
+    });
+    expect(resolveBenchmarkTarget("ai-studio", "ai-studio/gemini-2.5-pro")).toEqual({
+      providerId: "ai-studio",
+      modelId: "ai-studio/gemini-2.5-pro",
+    });
+    expect(resolveBenchmarkTarget("m365")).toEqual({
+      providerId: "m365",
+      modelId: DEFAULT_MODEL_BY_PROVIDER.m365,
+    });
+    expect(() => resolveBenchmarkTarget("unknown-provider")).toThrow("Unsupported provider");
+
+    const geminiArgs = buildCodexArgs(gateway, undefined, true, "gemini/4-neon");
+    expect(geminiArgs).toContain("gemini/4-neon");
+
+    const otherThread = "01a22ab9-0307-7892-aeba-0e8d056669e8";
+    const geminiResult = evaluateRecording("B02B", session([
+      {
+        traceId: "trace-gem-1",
+        allocation: "cold",
+        acquisitionKind: "cold",
+        conversationIntent: "new",
+        tabId: "tab-1",
+        providerId: "gemini",
+        modelId: "gemini/4-neon",
+        profileId: "default",
+        status: "completed",
+        timings: { acquireMs: 1800, totalMs: 15000 },
+      },
+      {
+        traceId: "trace-gem-2",
+        allocation: "fresh_pool",
+        acquisitionKind: "fresh_pool",
+        conversationIntent: "new",
+        tabId: "tab-2",
+        providerId: "gemini",
+        modelId: "gemini/4-neon",
+        profileId: "default",
+        status: "completed",
+        timings: { acquireMs: 35, totalMs: 11000 },
+      },
+    ], [
+      { event: "fresh_prewarm_ready", providerId: "gemini", timings: { freshPrewarmMs: 4200 } },
+      { event: "fresh_prewarm_ready", providerId: "gemini", timings: { freshPrewarmMs: 3800 } },
+      { event: "fresh_expired", providerId: "gemini" },
+      { event: "fresh_prewarm_failed", providerId: "gemini" },
+      { event: "fresh_prewarm_skipped", providerId: "gemini" },
+    ]), [
+      invocation("cold-1", 1000, 5000),
+      { ...invocation("cold-2", 20000, 25000), threadId: otherThread },
+    ], [
+      { threadId, traceId: "trace-gem-1", capturedAt: 2000, acquisitionKind: "cold" },
+      { threadId: otherThread, traceId: "trace-gem-2", capturedAt: 21000, acquisitionKind: "fresh_pool" },
+    ], { providerId: "gemini", modelId: "gemini/4-neon" });
+
+    expect(geminiResult.valid).toBe(true);
+    expect(geminiResult.freshPool).toMatchObject({
+      hits: 1,
+      coldFallbacks: 1,
+      hitRate: 0.5,
+      unusedExpired: 1,
+      prewarmReady: 2,
+      prewarmFailed: 1,
+      prewarmSkipped: 1,
+      medianPrewarmMs: 3800,
+    });
+
+    const mismatch = evaluateRecording("B02B", session([
+      turn("trace-wrong", "cold"),
+    ]), [invocation("cold-1", 1000, 5000)], [
+      { threadId, traceId: "trace-wrong", capturedAt: 2000 },
+    ], { providerId: "m365", modelId: DEFAULT_MODEL_BY_PROVIDER.m365 });
+    expect(mismatch.valid).toBe(false);
+    expect(mismatch.reasons).toContain("unexpected_provider_or_model");
   });
 });

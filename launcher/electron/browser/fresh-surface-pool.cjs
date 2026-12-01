@@ -46,7 +46,15 @@ class FreshSurfacePool {
     this.dispose = dispose;
     this.onReleased = onReleased;
     this.entries = new Map();
+    this.unusedExpiredCount = 0;
     this.destroyed = false;
+  }
+
+  stats() {
+    return {
+      entries: this.entries.size,
+      unusedExpired: this.unusedExpiredCount,
+    };
   }
 
   count(providerId = null) {
@@ -139,6 +147,9 @@ class FreshSurfacePool {
       entry.state = "cancelling";
       entry.controller.abort(new Error(reason));
       return true;
+    }
+    if (reason === "expired" && entry.state === "available") {
+      this.unusedExpiredCount += 1;
     }
     this.entries.delete(token);
     entry.controller.abort(new Error(reason));

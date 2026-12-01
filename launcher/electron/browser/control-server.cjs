@@ -304,7 +304,40 @@ class BrowserControlServer {
         if (typeof body?.conversationKey !== "string" || !/^[a-f0-9]{64}$/.test(body.conversationKey)) {
           throw new Error("conversationKey is invalid");
         }
-        const released = releaseRetainedConversation(host, body.conversationKey);
+        const scope = {};
+        if (body.provider !== undefined) {
+          if (typeof body.provider !== "string" || !body.provider.trim()) {
+            throw new Error("provider is invalid");
+          }
+          const hasProvider = typeof host?._hasProvider === "function"
+            ? host._hasProvider(body.provider)
+            : host?.providerRegistry?.has?.(body.provider);
+          if (hasProvider === false) {
+            throw new Error(`Unknown browser provider: ${body.provider}`);
+          }
+          scope.providerId = body.provider;
+        }
+        if (body.profileId !== undefined) {
+          if (typeof body.profileId !== "string" || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(body.profileId.trim().toLowerCase())) {
+            throw new Error("profileId is invalid");
+          }
+          scope.profileId = body.profileId.trim().toLowerCase();
+        }
+        if (body.connectorIdentity !== undefined) {
+          if (typeof body.connectorIdentity !== "string"
+            || !body.connectorIdentity.trim()
+            || body.connectorIdentity.length > 80) {
+            throw new Error("connectorIdentity is invalid");
+          }
+          scope.connectorIdentity = body.connectorIdentity;
+        }
+        if (body.requirePersistedConversationId !== undefined) {
+          if (typeof body.requirePersistedConversationId !== "boolean") {
+            throw new Error("requirePersistedConversationId is invalid");
+          }
+          scope.requirePersistedConversationId = body.requirePersistedConversationId;
+        }
+        const released = releaseRetainedConversation(host, body.conversationKey, scope);
         this.logger.info("browser.retained_conversation_released", { released });
         writeJson(response, 200, { ok: true, released });
         return;

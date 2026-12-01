@@ -675,14 +675,35 @@ export async function notifyLauncherTurn(
   }
 }
 
+export interface ReleaseRetainedConversationOptions {
+  timeoutMs?: number;
+  provider?: string;
+  profileId?: string;
+  connectorIdentity?: string;
+  requirePersistedConversationId?: boolean;
+}
+
 export async function releaseLauncherRetainedConversation(
   descriptorPath: string,
   conversationKey: string,
-  timeoutMs = LAUNCHER_TURN_END_TIMEOUT_MS,
+  timeoutMsOrOptions: number | ReleaseRetainedConversationOptions = LAUNCHER_TURN_END_TIMEOUT_MS,
 ): Promise<number> {
   if (!/^[a-f0-9]{64}$/.test(conversationKey)) {
     throw new Error("Launcher retained conversation key is invalid");
   }
+  const options = typeof timeoutMsOrOptions === "number"
+    ? { timeoutMs: timeoutMsOrOptions }
+    : timeoutMsOrOptions;
+  const timeoutMs = options.timeoutMs ?? LAUNCHER_TURN_END_TIMEOUT_MS;
+  const payload: Record<string, unknown> = {
+    conversationKey,
+    ...(options.provider !== undefined ? { provider: options.provider } : {}),
+    ...(options.profileId !== undefined ? { profileId: options.profileId } : {}),
+    ...(options.connectorIdentity !== undefined ? { connectorIdentity: options.connectorIdentity } : {}),
+    ...(options.requirePersistedConversationId !== undefined
+      ? { requirePersistedConversationId: options.requirePersistedConversationId }
+      : {}),
+  };
   const descriptor = readLauncherBrowserHostDescriptor(descriptorPath);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -693,7 +714,7 @@ export async function releaseLauncherRetainedConversation(
         authorization: `Bearer ${descriptor.control.token}`,
         "content-type": "application/json",
       },
-      body: JSON.stringify({ conversationKey }),
+      body: JSON.stringify(payload),
       signal: controller.signal,
     });
     const body = await response.json().catch(() => ({})) as Record<string, unknown>;

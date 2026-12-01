@@ -7,11 +7,35 @@ import { parseArgs } from "node:util";
 import { getConfigDir } from "../src/config";
 import { PerformanceClient } from "../src/performance-client";
 
-const MODEL = "chatgpt/gpt-6.2";
+const PROVIDERS = ["chatgpt", "gemini", "ai-studio", "m365"] as const;
+export type BenchmarkProvider = typeof PROVIDERS[number];
+export const DEFAULT_MODEL_BY_PROVIDER: Record<BenchmarkProvider, string> = {
+  chatgpt: "chatgpt/gpt-6.2",
+  gemini: "gemini/4-hydrogen",
+  "ai-studio": "ai-studio/gemini-4-hydrogen",
+  m365: "m365-copilot/gpt-5.6",
+};
+const MODEL = DEFAULT_MODEL_BY_PROVIDER.chatgpt;
 const PROMPT = "Chỉ trả lời đúng một từ: OK";
 const CASES = ["B01", "B02B", "B03", "B04", "B05", "B06"] as const;
 type BenchmarkCase = typeof CASES[number];
 type JsonObject = Record<string, unknown>;
+
+export function resolveBenchmarkTarget(
+  rawProvider?: string,
+  rawModel?: string,
+): { providerId: BenchmarkProvider; modelId: string } {
+  const providerCandidate = rawProvider === undefined ? "chatgpt" : rawProvider.trim();
+  if (!PROVIDERS.includes(providerCandidate as BenchmarkProvider)) {
+    throw new Error(`Unsupported provider '${rawProvider}'. Expected one of: ${PROVIDERS.join(", ")}`);
+  }
+  const providerId = providerCandidate as BenchmarkProvider;
+  const trimmedModel = typeof rawModel === "string" ? rawModel.trim() : "";
+  return {
+    providerId,
+    modelId: trimmedModel || DEFAULT_MODEL_BY_PROVIDER[providerId],
+  };
+}
 
 export interface BenchmarkInvocation {
   label: string;
@@ -39,7 +63,10 @@ interface BenchmarkOptions {
   outputDir: string;
   coreHome: string;
   gateway: string;
+  providerId: BenchmarkProvider;
+  modelId: string;
   count: number;
+  gapMs: number;
   idleMs: number;
   warmGapMs: number;
   timeoutMs: number;
@@ -69,7 +96,12 @@ function delay(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-export function buildCodexArgs(gateway: string, resumeId?: string, ephemeral = false): string[] {
+export function buildCodexArgs(
+  gateway: string,
+  resumeId?: string,
+  ephemeral = false,
+  modelId = MODEL,
+): string[] {
   if (resumeId && ephemeral) throw new Error("Resume cannot use an ephemeral session");
   return [
     "exec",
@@ -78,7 +110,7 @@ export function buildCodexArgs(gateway: string, resumeId?: string, ephemeral = f
     "--skip-git-repo-check",
     ...(resumeId ? [] : ["--sandbox", "read-only"]),
     ...(ephemeral ? ["--ephemeral"] : []),
-    "-m", MODEL,
+    "-m", modelId,
     "-c", 'model_provider="openai"',
     "-c", `openai_base_url=${JSON.stringify(`${gateway}/v1`)}`,
     "-c", 'sandbox_mode="read-only"',
@@ -148,7 +180,10 @@ export function evaluateRecording(
   session: unknown,
   invocations: BenchmarkInvocation[],
   traces: TraceMetadata[],
+  target?: { providerId?: BenchmarkProvider; modelId?: string },
 ): JsonObject {
+  const expectedProvider = target?.providerId ?? "chatgpt";
+  const expectedModel = target?.modelId ?? DEFAULT_MODEL_BY_PROVIDER[expectedProvider];
   const data = object(session);
   const turns = records(data.turns);
   const events = records(data.tabEvents);
@@ -187,8 +222,8 @@ export function evaluateRecording(
   if (samples.length < 2) reasons.push("insufficient_resource_samples");
   if (foreign.length) reasons.push("unattributed_browser_turns");
   if (owned.some(turn =>
-    turn.providerId !== "chatgpt"
-    || (turn.modelId !== MODEL && !(benchmark === "B06" && turn.status === "aborted" && turn.modelId === undefined))
+    turn.providerId !== expectedProvider
+    || (turn.modelId !== expectedModel && !(benchmark === "B06" && turn.status === "aborted" && turn.modelId === undefined))
   )) reasons.push("unexpected_provider_or_model");
   if (new Set(owned.map(turn => turn.profileId)).size > 1) reasons.push("profile_changed");
   const matchedByInvocation = invocations.map((_, index) =>
@@ -307,11 +342,23 @@ export function evaluateRecording(
   const freshColdFallbacks = eligibleNewTurns.length - freshHits.length;
   const freshTiming = (key: string) => freshHits.map(turn => object(turn.timings)[key])
     .filter((value): value is number => typeof value === "number");
+  const unusedExpired = events.filter(event => event.event === "fresh_expired").length;
+  const prewarmReadyEvents = events.filter(event => event.event === "fresh_prewarm_ready");
+  const prewarmFailed = events.filter(event => event.event === "fresh_prewarm_failed").length;
+  const prewarmSkipped = events.filter(event => event.event === "fresh_prewarm_skipped").length;
+  const prewarmDurations = prewarmReadyEvents
+    .map(event => object(event.timings).freshPrewarmMs)
+    .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
   const freshPool = {
     hits: freshHits.length,
     coldFallbacks: freshColdFallbacks,
     eligibleNewTurns: eligibleNewTurns.length,
     hitRate: eligibleNewTurns.length ? freshHits.length / eligibleNewTurns.length : null,
+    unusedExpired,
+    prewarmReady: prewarmReadyEvents.length,
+    prewarmFailed,
+    prewarmSkipped,
+    medianPrewarmMs: percentile(prewarmDurations, 0.5),
     medianAcquireMs: percentile(freshTiming("acquireMs"), 0.5),
     p95AcquireMs: percentile(freshTiming("acquireMs"), 0.95),
     medianTotalMs: percentile(freshTiming("totalMs"), 0.5),
@@ -388,7 +435,7 @@ export class PerformanceBenchmarkRunner {
     let cancelled = false;
     let timedOut = false;
     let spawnFailed = false;
-    const child = spawn(this.options.codexBin, buildCodexArgs(this.options.gateway, resumeId, ephemeral), {
+    const child = spawn(this.options.codexBin, buildCodexArgs(this.options.gateway, resumeId, ephemeral, this.options.modelId), {
       shell: false,
       windowsHide: true,
       env: { ...process.env, CODEX_HOME: this.options.codexHome },
@@ -486,7 +533,12 @@ export class PerformanceBenchmarkRunner {
       if (benchmark === "B01") {
         await delay(this.options.idleMs, this.controller.signal);
       } else if (benchmark === "B02B") {
-        for (let i = 0; i < this.options.count; i++) await invoke(`cold-${i + 1}`, undefined, true);
+        for (let i = 0; i < this.options.count; i++) {
+          await invoke(`cold-${i + 1}`, undefined, true);
+          if (this.options.gapMs > 0 && i + 1 < this.options.count) {
+            await delay(this.options.gapMs, this.controller.signal);
+          }
+        }
       } else if (benchmark === "B03" || benchmark === "B04") {
         const seed = await invoke("seed");
         if (executionFailed || !seed.threadId) throw new Error("Seed session failed");
@@ -534,10 +586,15 @@ export class PerformanceBenchmarkRunner {
     try {
       traces = await readTraceMetadata(join(this.options.coreHome, "diagnostics", "turn-traces"), start.activeSession.startedAt);
     } catch { executionFailed = true; }
-    const evaluation = evaluateRecording(benchmark, session, invocations, traces);
+    const evaluation = evaluateRecording(benchmark, session, invocations, traces, {
+      providerId: this.options.providerId,
+      modelId: this.options.modelId,
+    });
     const valid = evaluation.valid === true && !executionFailed && !cleanupFailed && !this.controller.signal.aborted;
     await this.save(`${benchmark}-${id}.json`, {
-      benchmark, recordingId: id, model: MODEL, reasoningEffort: "low",
+      benchmark, recordingId: id, providerId: this.options.providerId,
+      model: this.options.modelId, reasoningEffort: "low",
+      gapSeconds: this.options.gapMs / 1000,
       valid, executionFailed, cleanupFailed, invocations, evaluation, session,
     });
     console.log(JSON.stringify({ benchmark, recordingId: id, valid, executionFailed, cleanupFailed, evaluation }));
@@ -549,12 +606,15 @@ async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
       case: { type: "string" },
+      provider: { type: "string", default: "chatgpt" },
+      model: { type: "string" },
       "codex-bin": { type: "string" },
       "codex-home": { type: "string" },
       "core-home": { type: "string" },
       "output-dir": { type: "string" },
       port: { type: "string", default: "17841" },
       count: { type: "string", default: "5" },
+      "gap-seconds": { type: "string", default: "0" },
       "warm-gap-seconds": { type: "string", default: "105" },
       "idle-seconds": { type: "string", default: "60" },
       "timeout-seconds": { type: "string", default: "180" },
@@ -563,7 +623,7 @@ async function main(): Promise<void> {
     strict: true,
   });
   if (values.help) {
-    console.log("bun run scripts/performance-benchmark.ts --case B01|B02B|B03|B04|B05|B06|all --codex-bin PATH --codex-home PATH [--core-home PATH] [--count 1..20] [--output-dir PATH] [--port 17841] [--warm-gap-seconds 105] [--idle-seconds 60] [--timeout-seconds 180]");
+    console.log("bun run scripts/performance-benchmark.ts --case B01|B02B|B03|B04|B05|B06|all --codex-bin PATH --codex-home PATH [--provider chatgpt|gemini|ai-studio|m365] [--model SLUG] [--core-home PATH] [--count 1..20] [--gap-seconds 0..120] [--output-dir PATH] [--port 17841] [--warm-gap-seconds 105] [--idle-seconds 60] [--timeout-seconds 180]");
     return;
   }
   const selected = values.case;
@@ -571,6 +631,7 @@ async function main(): Promise<void> {
     || !values["codex-bin"] || !values["codex-home"]) {
     throw new Error("Required: --case, --codex-bin (native executable), --codex-home. See --help.");
   }
+  const target = resolveBenchmarkTarget(values.provider, values.model);
   const bounded = (raw: string | undefined, min: number, max: number): number => {
     const number = Number(raw);
     if (!Number.isInteger(number) || number < min || number > max) throw new Error(`Expected integer in range ${min}..${max}`);
@@ -585,7 +646,10 @@ async function main(): Promise<void> {
     codexBin, codexHome: resolve(values["codex-home"]),
     coreHome: resolve(values["core-home"] ?? getConfigDir()),
     outputDir, gateway: `http://127.0.0.1:${bounded(values.port, 1, 65535)}`,
+    providerId: target.providerId,
+    modelId: target.modelId,
     count: bounded(values.count, 1, 20),
+    gapMs: bounded(values["gap-seconds"], 0, 120) * 1000,
     idleMs: bounded(values["idle-seconds"], 10, 300) * 1000,
     warmGapMs: bounded(values["warm-gap-seconds"], 100, 600) * 1000,
     timeoutMs: bounded(values["timeout-seconds"], 30, 600) * 1000,

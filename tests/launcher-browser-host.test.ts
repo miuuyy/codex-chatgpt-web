@@ -213,6 +213,47 @@ test("launcher retained-conversation release uses its authenticated exact-key en
   }
 });
 
+test("releaseLauncherRetainedConversation gửi thêm scope options khi được chỉ định", async () => {
+  let received: Record<string, unknown> | undefined;
+  const server = createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    received = {
+      url: request.url,
+      body: JSON.parse(Buffer.concat(chunks).toString("utf8")),
+    };
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end('{"ok":true,"released":1}\n');
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("test server has no port");
+    const path = descriptorFile(`http://127.0.0.1:${address.port}`);
+    await expect(releaseLauncherRetainedConversation(path, "d".repeat(64), {
+      provider: "gemini",
+      profileId: "p2",
+      connectorIdentity: "gemini:assistant",
+      requirePersistedConversationId: true,
+    })).resolves.toBe(1);
+    expect(received).toEqual({
+      url: "/v1/turn/release",
+      body: {
+        conversationKey: "d".repeat(64),
+        provider: "gemini",
+        profileId: "p2",
+        connectorIdentity: "gemini:assistant",
+        requirePersistedConversationId: true,
+      },
+    });
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
 test("launcher turn control preserves explicit user cancellation as a terminal signal", async () => {
   const server = createServer(async (request, response) => {
     for await (const _chunk of request) { /* drain request */ }
