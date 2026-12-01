@@ -5,6 +5,8 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **134** | Structured JSON Schema xuất JSON trần bị Turndown chèn `\` cuối dòng và `&#x20;` gây `INVALID_JSON_SCHEMA_OUTPUT` | `web`, `assistant`, `prompt`, `protocol` | ⏳ Chờ User Test & Confirm | [134-structured-json-codeblock-and-turndown-hardbreak.md](./134-structured-json-codeblock-and-turndown-hardbreak.md) |
+| **133** | Lỗi parse Structured JSON Schema (`INVALID_JSON_SCHEMA_OUTPUT`) và lỗi hậu kiểm validation không ghi vào Response Parse Diagnostics | `web`, `assistant`, `diagnostics` | ⏳ Chờ User Test & Confirm | [133-structured-json-and-validation-errors-missing-from-response-parse-log.md](./133-structured-json-and-validation-errors-missing-from-response-parse-log.md) |
 | **132** | Tool call minh họa trong Markdown fenced code block bị nhận nhầm là action thật | \m365-copilot\, \web\, \protocol\ | ⏳ Chờ User Test & Confirm | 132-markdown-fenced-tool-call-false-positive.md |
 | **131** | Web model chèn commentary trước tool call (hoặc tách 2 khối `<webResponse>`) bị chặn `MIXED_TOOL_AND_TEXT_CONTENT`, tốn retry; `templates.ts` thiếu `}` gây lỗi cú pháp | `chatgpt-web`, `web`, `prompt`, `protocol` | ⏳ Chờ User Test & Confirm | [131-web-commentary-before-tool-call.md](./131-web-commentary-before-tool-call.md) |
 | **130** | Gemini Mode/Model Picker thiếu readiness/CDP fallback, thiếu cross-turn document cache & `submitPrompt` Windows click timeout `1.5s` | `gemini`, `web`, `playwright`, `cdp`, `performance`, `cache` | ⏳ Chờ User Test & Confirm | [130-gemini-capability-picker-verified-cdp-fallback.md](./130-gemini-capability-picker-verified-cdp-fallback.md) |

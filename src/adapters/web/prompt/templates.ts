@@ -294,20 +294,20 @@ export function buildStructuredJsonOutputProtocol(
   options: StructuredJsonPromptOptions,
 ): string {
   const serializedSchema = JSON.stringify(options.schema);
-  return `Chào ${options.assistantName}, ở lượt này hệ thống cần kết quả dữ liệu có cấu trúc (Structured Output) để xử lý tự động theo JSON Schema "${options.schemaName}" (strict=${options.strict}):
+  return `Chào ${options.assistantName}, ở lượt này mình cần kết quả dữ liệu có cấu trúc (Structured Output) để ứng dụng trên máy mình đọc tự động theo JSON Schema "${options.schemaName}" (strict=${options.strict}):
 
 \`\`\`json
 ${serializedSchema}
 \`\`\`
 
-Quy tắc bắt buộc khi trả lời:
+Quy tắc bắt buộc khi bạn trả lời:
 1. Chỉ xuất DUY NHẤT 1 đối tượng JSON hợp lệ khớp chính xác với JSON Schema ở trên (đúng tên trường, đúng kiểu dữ liệu và đầy đủ các trường \`required\`).
-2. Ưu tiên đặt toàn bộ JSON bên trong DUY NHẤT 1 khối code \`\`\`json ... \`\`\` (hoặc xuất JSON thuần hợp lệ).
-3. TUYỆT ĐỐI KHÔNG xuất dạng YAML, danh sách gạch đầu dòng, lời chào, thẻ XML, hay văn bản giải thích bên ngoài JSON.`;
+2. BẮT BUỘC đặt toàn bộ JSON bên trong DUY NHẤT 1 code block \`\`\`json ... \`\`\` (KHÔNG xuất JSON trần bên ngoài code block để tránh lỗi xuống dòng/ký tự khi mình đọc lại).
+3. TUYỆT ĐỐI KHÔNG xuất dạng YAML, danh sách gạch đầu dòng, lời chào, thẻ XML, hay văn bản giải thích bên ngoài code block.`;
 }
 
 export const STRUCTURED_JSON_OUTPUT_ANCHOR = `[CHỐT ĐỊNH DẠNG ĐẦU RA BẮT BUỘC]:
-Chỉ trả về DUY NHẤT 1 JSON hợp lệ khớp chính xác với JSON Schema đã cung cấp (ưu tiên bọc trong khối \`\`\`json ... \`\`\`). Không kèm YAML hay bất kỳ chữ giải thích nào khác.`;
+BẮT BUỘC đặt toàn bộ DUY NHẤT 1 JSON hợp lệ khớp chính xác với JSON Schema đã cung cấp vào trong DUY NHẤT 1 code block \`\`\`json ... \`\`\` (KHÔNG xuất JSON trần bên ngoài code block, không kèm YAML hay bất kỳ chữ giải thích nào khác).`;
 
 /**
  * Các tùy chọn và hàm tạo yêu cầu format retry khi AI gửi phản hồi lệch quy ước
@@ -326,10 +326,10 @@ export function buildJsonSchemaRetryPrompt(options: {
   outputFormat: CodexJsonSchemaOutputFormat;
 }): string {
   const serializedSchema = JSON.stringify(options.outputFormat.schema);
-  return `Phản hồi vừa rồi của bạn chưa đúng định dạng JSON hợp lệ theo JSON Schema "${options.outputFormat.name}" nên hệ thống chưa đọc được:
+  return `Phản hồi vừa rồi của bạn chưa đúng định dạng JSON hợp lệ theo JSON Schema "${options.outputFormat.name}" nên ứng dụng trên máy mình chưa đọc được:
 - Lỗi phát hiện: ${options.message}
 
-Bạn vui lòng chỉ trả về DUY NHẤT 1 khối JSON hợp lệ tuân thủ đúng schema sau (KHÔNG viết YAML, KHÔNG viết lời giải thích, KHÔNG kèm thẻ XML):
+Bạn vui lòng gửi lại DUY NHẤT 1 code block \`\`\`json ... \`\`\` chứa đối tượng JSON hợp lệ tuân thủ đúng schema sau (KHÔNG xuất JSON trần bên ngoài code block, KHÔNG viết YAML, KHÔNG viết lời giải thích, KHÔNG kèm thẻ XML):
 
 \`\`\`json
 ${serializedSchema}

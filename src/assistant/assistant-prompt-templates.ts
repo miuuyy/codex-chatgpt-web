@@ -52,7 +52,7 @@ export function buildAssistantStructuredJsonProtocol(options: {
   strict: boolean;
   schema: unknown;
 }): string {
-  return `Xuất DUY NHẤT 1 đối tượng JSON hợp lệ khớp JSON Schema "${options.schemaName}" (strict=${options.strict}), không kèm lời giải thích hay thẻ XML:
+  return `Xuất DUY NHẤT 1 đối tượng JSON hợp lệ khớp JSON Schema "${options.schemaName}" (strict=${options.strict}), BẮT BUỘC đặt bên trong DUY NHẤT 1 code block \`\`\`json ... \`\`\` (KHÔNG xuất JSON trần bên ngoài code block, không kèm lời giải thích hay thẻ XML):
 \`\`\`json
 ${JSON.stringify(options.schema)}
 \`\`\``;
@@ -65,7 +65,7 @@ export function buildAssistantFormatRetryPrompt(options: {
   outputFormat?: CodexJsonSchemaOutputFormat;
 }): string {
   if (options.code === "INVALID_JSON_SCHEMA_OUTPUT" && options.outputFormat) {
-    return `JSON vừa rồi chưa khớp schema "${options.outputFormat.name}" (${options.message}). Hãy trả về DUY NHẤT 1 JSON hợp lệ theo schema:\n\`\`\`json\n${JSON.stringify(options.outputFormat.schema)}\n\`\`\``;
+    return `JSON vừa rồi chưa khớp schema "${options.outputFormat.name}" (${options.message}). Hãy gửi lại DUY NHẤT 1 code block \`\`\`json ... \`\`\` chứa đối tượng JSON hợp lệ theo schema (KHÔNG xuất JSON trần bên ngoài code block, không kèm giải thích hay thẻ XML):\n\`\`\`json\n${JSON.stringify(options.outputFormat.schema)}\n\`\`\``;
   }
 
   const hintPart = options.schemaHint ? `\n\n${options.schemaHint}` : "";
