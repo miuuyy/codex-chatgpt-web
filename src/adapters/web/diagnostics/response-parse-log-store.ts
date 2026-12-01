@@ -12,27 +12,37 @@ import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { getConfigDir } from "../../../config";
 import type { StrictWebResponseResult } from "../protocol/strict-response-parser";
+import { diagnosticsSettingsStore } from "./diagnostics-settings-store";
 import type {
+  DiagnosticsEventCategory,
+  DiagnosticsSeverity,
+  DiagnosticsSettingsReader,
   ResponseParseLogContext,
   ResponseParseLogRecord,
   ResponseParseLogSnapshot,
   ResponseParseLogStoreOptions,
+  ResponseParseResultKind,
   ResponseParseSource,
+  RuntimeDiagnosticEventInput,
 } from "./types";
 
 export type {
+  DiagnosticsEventCategory,
+  DiagnosticsSeverity,
   ResponseParseLogContext,
   ResponseParseLogRecord,
   ResponseParseLogSnapshot,
   ResponseParseLogStoreOptions,
+  ResponseParseResultKind,
   ResponseParseSource,
+  RuntimeDiagnosticEventInput,
 };
 
-const DEFAULT_MAX_FILE_BYTES = 10 * 1024 * 1024;
-const DEFAULT_MAX_RECORD_BYTES = 256 * 1024;
 const DEFAULT_PREVIEW_LENGTH = 500;
-const DEFAULT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const DEFAULT_LIST_LIMIT = 500;
+const MB_BYTES = 1024 * 1024;
+const KB_BYTES = 1024;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 function isTestProcess(): boolean {
   return (
@@ -87,20 +97,33 @@ function parseLine(line: string): ResponseParseLogRecord | null {
  */
 export class ResponseParseLogStore {
   private readonly customFilePath?: string;
-  private readonly maxFileBytes: number;
-  private readonly maxRecordBytes: number;
-  private readonly retentionMs: number;
+  private readonly explicitMaxFileBytes?: number;
+  private readonly explicitMaxRecordBytes?: number;
+  private readonly explicitRetentionMs?: number;
   private readonly now: () => Date;
   private readonly explicitEnabled?: boolean;
+  private readonly settingsStore: DiagnosticsSettingsReader;
   private storageError = false;
 
   constructor(options: ResponseParseLogStoreOptions = {}) {
     this.customFilePath = options.filePath?.trim() || undefined;
-    this.maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
-    this.maxRecordBytes = options.maxRecordBytes ?? DEFAULT_MAX_RECORD_BYTES;
-    this.retentionMs = options.retentionMs ?? DEFAULT_RETENTION_MS;
+    this.explicitMaxFileBytes = options.maxFileBytes;
+    this.explicitMaxRecordBytes = options.maxRecordBytes;
+    this.explicitRetentionMs = options.retentionMs;
     this.now = options.now ?? (() => new Date());
     this.explicitEnabled = options.enabled;
+    this.settingsStore = options.settingsStore ?? diagnosticsSettingsStore;
+  }
+
+  private resolveEffectiveLimits() {
+    const settings = this.settingsStore.getSnapshot().settings;
+    return {
+      enabled: settings.enabled,
+      maxFileBytes: this.explicitMaxFileBytes ?? settings.maxFileMb * MB_BYTES,
+      maxRecordBytes:
+        this.explicitMaxRecordBytes ?? settings.maxRecordKb * KB_BYTES,
+      retentionMs: this.explicitRetentionMs ?? settings.retentionDays * DAY_MS,
+    };
   }
 
   public resolveFilePath(): string {
@@ -117,25 +140,30 @@ export class ResponseParseLogStore {
     if (!context.providerId.trim()) return null;
     if (!this.shouldWrite()) return null;
 
+    const { maxRecordBytes } = this.resolveEffectiveLimits();
     const rawResponse = result.rawResponse ?? context.normalizedResponse ?? "";
     const keepFullPayload = result.kind === "protocol_error";
     const raw = clipText(
       keepFullPayload ? rawResponse : undefined,
-      this.maxRecordBytes,
+      maxRecordBytes,
     );
     const extracted = clipText(
       keepFullPayload ? context.extractedResponse : undefined,
-      this.maxRecordBytes,
+      maxRecordBytes,
     );
     const normalized = clipText(
       keepFullPayload ? context.normalizedResponse : undefined,
-      this.maxRecordBytes,
+      maxRecordBytes,
     );
     const timestamp = this.now().toISOString();
     const record: ResponseParseLogRecord = {
       id: `rp_${randomUUID()}`,
       timestamp,
       providerId: context.providerId.trim(),
+      category: context.category ?? "parse",
+      severity:
+        context.severity ??
+        (result.kind === "protocol_error" ? "error" : "info"),
       ...(context.traceId ? { traceId: context.traceId } : {}),
       ...(context.traceFilePath ? { traceFilePath: context.traceFilePath } : {}),
       ...(context.conversationId
@@ -169,6 +197,68 @@ export class ResponseParseLogStore {
         : {}),
     };
 
+    return this.writeRecord(record);
+  }
+
+  public recordRuntimeEvent(
+    input: RuntimeDiagnosticEventInput,
+  ): ResponseParseLogRecord | null {
+    if (!input.providerId.trim()) return null;
+    if (!this.shouldWrite()) return null;
+
+    const { maxRecordBytes } = this.resolveEffectiveLimits();
+    const severity: DiagnosticsSeverity = input.severity ?? "error";
+    const resultKind: ResponseParseResultKind =
+      severity === "warn" ? "warning" : "runtime_error";
+    const rawResponse = input.rawResponse ?? "";
+    const raw = clipText(
+      rawResponse ? rawResponse : undefined,
+      maxRecordBytes,
+    );
+    const extracted = clipText(input.extractedResponse, maxRecordBytes);
+    const normalized = clipText(input.normalizedResponse, maxRecordBytes);
+    const stack = clipText(input.stack, maxRecordBytes);
+    const previewSource = rawResponse || input.errorMessage;
+    const timestamp = this.now().toISOString();
+
+    const record: ResponseParseLogRecord = {
+      id: `rp_${randomUUID()}`,
+      timestamp,
+      providerId: input.providerId.trim(),
+      category: input.category,
+      severity,
+      ...(input.traceId ? { traceId: input.traceId } : {}),
+      ...(input.traceFilePath ? { traceFilePath: input.traceFilePath } : {}),
+      ...(input.conversationId ? { conversationId: input.conversationId } : {}),
+      ...(Number.isInteger(input.attempt) ? { attempt: input.attempt } : {}),
+      source: input.source ?? "web",
+      resultKind,
+      errorCode: input.errorCode,
+      errorMessage: input.errorMessage,
+      rawLength: Buffer.byteLength(rawResponse, "utf8"),
+      preview: previewSource.slice(0, DEFAULT_PREVIEW_LENGTH),
+      ...(raw.value !== undefined ? { rawResponse: raw.value } : {}),
+      ...(extracted.value !== undefined
+        ? { extractedResponse: extracted.value }
+        : {}),
+      ...(normalized.value !== undefined
+        ? { normalizedResponse: normalized.value }
+        : {}),
+      ...(stack.value !== undefined ? { stack: stack.value } : {}),
+      ...(raw.truncated ||
+      extracted.truncated ||
+      normalized.truncated ||
+      stack.truncated
+        ? { truncated: true }
+        : {}),
+    };
+
+    return this.writeRecord(record);
+  }
+
+  private writeRecord(
+    record: ResponseParseLogRecord,
+  ): ResponseParseLogRecord | null {
     const filePath = this.resolveFilePath();
     try {
       mkdirSync(dirname(filePath), {
@@ -194,11 +284,12 @@ export class ResponseParseLogStore {
   public snapshot(limit = DEFAULT_LIST_LIMIT): ResponseParseLogSnapshot {
     const filePath = this.resolveFilePath();
     const nowMs = this.now().getTime();
+    const { retentionMs } = this.resolveEffectiveLimits();
     const records = this.readRecords(filePath)
       .filter((record) => {
         const ts = Date.parse(record.timestamp);
         if (!Number.isFinite(ts)) return false;
-        return nowMs - ts <= this.retentionMs;
+        return nowMs - ts <= retentionMs;
       })
       .slice(-Math.max(1, Math.min(2_000, limit)))
       .reverse();
@@ -231,6 +322,7 @@ export class ResponseParseLogStore {
 
   private shouldWrite(): boolean {
     if (this.explicitEnabled === false) return false;
+    if (!this.resolveEffectiveLimits().enabled) return false;
     if (this.explicitEnabled === true) return true;
     if (process.env.CODEX_RESPONSE_PARSE_LOG?.trim().toLowerCase() === "off") {
       return false;
@@ -259,8 +351,9 @@ export class ResponseParseLogStore {
   }
 
   private rotateIfNeeded(filePath: string, pendingBytes: number): void {
+    const { maxFileBytes } = this.resolveEffectiveLimits();
     const currentBytes = existsSync(filePath) ? statSync(filePath).size : 0;
-    if (currentBytes + pendingBytes < this.maxFileBytes) return;
+    if (currentBytes + pendingBytes < maxFileBytes) return;
     rmSync(`${filePath}.1`, { force: true });
     if (existsSync(filePath)) {
       renameSync(filePath, `${filePath}.1`);

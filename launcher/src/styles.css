@@ -4358,6 +4358,11 @@ dialog.models-edit-dialog::backdrop {
   gap: 6px;
 }
 
+.content-scroll.response-parse-surface {
+  width: min(1600px, calc(100% - 48px));
+  max-width: none;
+}
+
 .response-parse-surface {
   container-type: inline-size;
   font-variant-numeric: tabular-nums;
@@ -4374,6 +4379,38 @@ dialog.models-edit-dialog::backdrop {
 .response-parse-header-actions {
   display: flex;
   flex-wrap: wrap;
+  gap: 8px;
+}
+
+.response-parse-settings-card {
+  display: grid;
+  gap: 12px;
+  margin-block: 14px 16px;
+  padding: 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-background-control);
+}
+
+.response-parse-settings-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.response-parse-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  align-items: end;
+  gap: 10px 12px;
+}
+
+.response-parse-settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
 }
 
@@ -4496,9 +4533,26 @@ dialog.models-edit-dialog::backdrop {
   font-weight: 500;
 }
 
-.response-parse-badge.is-protocol_error {
+.response-parse-badge.is-protocol_error,
+.response-parse-badge.is-runtime_error {
   border-color: rgba(224, 82, 82, 0.5);
   color: #f08a8a;
+}
+
+.response-parse-badge.is-warning {
+  border-color: rgba(235, 179, 71, 0.5);
+  color: #f4cc7a;
+}
+
+.response-parse-category-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
 }
 
 .response-parse-badge.is-tool_calls {

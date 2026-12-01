@@ -5,6 +5,8 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **138** | Cho phép cấu hình giới hạn lưu trữ Diagnostics Log (`diagnostics-settings.json`) & gom nhóm `Monitoring` (`Usage`, `Performance`, `Diagnostics`) | `web`, `diagnostics`, `launcher`, `electron` | ⏳ Chờ User Test & Confirm | [138-diagnostics-settings-and-turn-logs-menu.md](./138-diagnostics-settings-and-turn-logs-menu.md) |
+| **137** | Mở rộng Response Parse Diagnostics thành Unified Turn Diagnostics có `category` (`browser`, `quota`, `loop_guard`, `bridge`) | `web`, `diagnostics`, `launcher`, `electron` | ⏳ Chờ User Test & Confirm | [137-unified-turn-diagnostics-categories.md](./137-unified-turn-diagnostics-categories.md) |
 | **136** | Parse nhầm 3 khối `<webResponse>` ngăn bởi fence dính (`rp_f2e85c6a`) và chuyển `commentary` sang `reasoning` summary | `web`, `bridge`, `protocol` | ⏳ Chờ User Test & Confirm | [136-multiple-webresponse-glued-fence-and-reasoning-commentary.md](./136-multiple-webresponse-glued-fence-and-reasoning-commentary.md) |
 | **135** | Nút Copy ChatGPT ẩn do `content-visibility: hidden` khiến rơi sang DOM/Turndown và Response Parser log luôn ghi `source: "web"` | `chatgpt`, `web`, `diagnostics` | ⏳ Chờ User Test & Confirm | [135-chatgpt-copy-button-content-visibility-hidden.md](./135-chatgpt-copy-button-content-visibility-hidden.md) |
 | **134** | Structured JSON Schema xuất JSON trần bị Turndown chèn `\` cuối dòng và `&#x20;` gây `INVALID_JSON_SCHEMA_OUTPUT` | `web`, `assistant`, `prompt`, `protocol` | ⏳ Chờ User Test & Confirm | [134-structured-json-codeblock-and-turndown-hardbreak.md](./134-structured-json-codeblock-and-turndown-hardbreak.md) |

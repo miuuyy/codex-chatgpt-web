@@ -493,6 +493,12 @@ class IpcRouter {
       if (!responseParseStore) throw new Error("Response parse store is unavailable");
       return responseParseStore.clear();
     });
+    handle("launcher:response-parse-save-settings", (_event, patch) => {
+      if (!responseParseStore) throw new Error("Response parse store is unavailable");
+      return responseParseStore.saveSettings(
+        patch && typeof patch === "object" ? patch : {},
+      );
+    });
     handle("launcher:response-parse-open-trace", async (_event, recordId) => {
       if (!responseParseStore) throw new Error("Response parse store is unavailable");
       if (typeof recordId !== "string" || !recordId.trim()) {

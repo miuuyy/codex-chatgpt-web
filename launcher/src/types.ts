@@ -4,11 +4,19 @@ export type Language = keyof typeof languages;
 export type LauncherProfile = "production" | "development";
 export type Surface = "browser" | "setup" | "models" | "settings" | "personalization" | "skills" | "usage" | "performance" | "response-parser";
 
+export type DiagnosticsEventCategory = "parse" | "browser" | "quota" | "loop_guard" | "bridge";
+export type DiagnosticsSeverity = "info" | "warn" | "error";
 export type ResponseParseSource = "dom" | "clipboard" | "web" | "assistant" | "unknown";
-export type ResponseParseResultKind = "final_answer" | "tool_calls" | "protocol_error";
+export type ResponseParseResultKind =
+  | "final_answer"
+  | "tool_calls"
+  | "protocol_error"
+  | "runtime_error"
+  | "warning";
 
 export interface ResponseParseListFilters {
   providerId?: string;
+  category?: string;
   resultKind?: string;
   errorCode?: string;
   onlyRetries?: boolean;
@@ -19,10 +27,13 @@ export interface ResponseParseListFilters {
 export interface ResponseParseLogSummary {
   total: number;
   errors: number;
+  runtimeErrors: number;
+  warnings: number;
   toolCalls: number;
   finalAnswers: number;
   last24hErrors: number;
   providers: string[];
+  categories: string[];
   errorCodes: string[];
 }
 
@@ -30,6 +41,8 @@ export interface ResponseParseLogListItem {
   id: string;
   timestamp: string;
   providerId: string;
+  category?: DiagnosticsEventCategory;
+  severity?: DiagnosticsSeverity;
   traceId?: string;
   traceFilePath?: string;
   conversationId?: string;
@@ -49,6 +62,7 @@ export interface ResponseParseLogDetailRecord extends Omit<ResponseParseLogListI
   rawResponse?: string;
   extractedResponse?: string;
   normalizedResponse?: string;
+  stack?: string;
 }
 
 export interface ResponseParseTurnTraceAttempt {
@@ -61,11 +75,29 @@ export interface ResponseParseTurnTraceAttempt {
   error?: string;
 }
 
+export interface DiagnosticsLogSettings {
+  version: 1;
+  enabled: boolean;
+  maxFileMb: number;
+  retentionDays: number;
+  maxRecordKb: number;
+  updatedAt: string | null;
+}
+
+export interface DiagnosticsLogSettingsPatch {
+  enabled?: boolean;
+  maxFileMb?: number;
+  retentionDays?: number;
+  maxRecordKb?: number;
+}
+
 export interface ResponseParseListSnapshot {
   records: ResponseParseLogListItem[];
   summary: ResponseParseLogSummary;
   filePath: string;
   storageError: boolean;
+  settings: DiagnosticsLogSettings;
+  currentDiskBytes: number;
 }
 
 export interface ResponseParseDetailPayload {
@@ -702,6 +734,7 @@ export interface LauncherApi {
   listResponseParseLogs(filters?: ResponseParseListFilters): Promise<ResponseParseListSnapshot>;
   getResponseParseDetail(recordId: string): Promise<ResponseParseDetailPayload | null>;
   clearResponseParseLogs(): Promise<ResponseParseListSnapshot>;
+  saveResponseParseSettings(patch: DiagnosticsLogSettingsPatch): Promise<ResponseParseListSnapshot>;
   openResponseParseTurnTrace(recordId: string): Promise<{ ok: boolean; path: string }>;
   saveUsageSettings(settings: UsageSettings, range?: UsageRange): Promise<UsageStatePayload>;
   clearUsageHistory(range?: UsageRange): Promise<UsageStatePayload>;

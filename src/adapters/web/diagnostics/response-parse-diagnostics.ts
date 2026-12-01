@@ -8,9 +8,11 @@ import {
   getResponseParseLogStore,
   type ResponseParseLogStore,
 } from "./response-parse-log-store";
+import { classifyRuntimeDiagnosticError } from "./runtime-error-classifier";
 import type {
   ResponseParseLogContext,
   ResponseParseLogRecord,
+  RuntimeDiagnosticEventInput,
 } from "./types";
 
 /**
@@ -78,6 +80,43 @@ export class ResponseParseDiagnostics {
     } catch {
       return null;
     }
+  }
+
+  public recordRuntimeEvent(
+    input: RuntimeDiagnosticEventInput,
+  ): ResponseParseLogRecord | null {
+    try {
+      return this.store.recordRuntimeEvent(input);
+    } catch {
+      return null;
+    }
+  }
+
+  public recordRuntimeError(
+    error: unknown,
+    context: Omit<ResponseParseLogContext, "parserDurationMs"> & {
+      rawResponse?: string;
+    },
+  ): ResponseParseLogRecord | null {
+    const classified = classifyRuntimeDiagnosticError(error);
+    if (!classified) return null;
+
+    return this.recordRuntimeEvent({
+      providerId: context.providerId,
+      category: classified.category,
+      severity: context.severity ?? "error",
+      errorCode: classified.errorCode,
+      errorMessage: classified.errorMessage,
+      traceId: context.traceId,
+      traceFilePath: context.traceFilePath,
+      conversationId: context.conversationId,
+      attempt: context.attempt,
+      source: context.source ?? "web",
+      rawResponse: context.rawResponse,
+      extractedResponse: context.extractedResponse,
+      normalizedResponse: context.normalizedResponse,
+      stack: classified.stack,
+    });
   }
 }
 

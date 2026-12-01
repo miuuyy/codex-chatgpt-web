@@ -1,11 +1,43 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
-const DEFAULT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const DEFAULT_MAX_LIST_LIMIT = 2000;
 const MAX_TURN_TRACE_SCAN_DIRS = 200;
 const MAX_TURN_TRACE_SCAN_FILES = 500;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_RETENTION_MS = 7 * DAY_MS;
+
+const DEFAULT_SETTINGS = Object.freeze({
+  version: 1,
+  enabled: true,
+  maxFileMb: 10,
+  retentionDays: 7,
+  maxRecordKb: 256,
+  updatedAt: null,
+});
+
+function clampInt(value, fallback, min, max) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(value)));
+}
+
+function sanitizeDiagnosticsSettings(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ...DEFAULT_SETTINGS };
+  }
+  const updatedAt =
+    typeof raw.updatedAt === "string" && Number.isFinite(Date.parse(raw.updatedAt))
+      ? raw.updatedAt
+      : null;
+  return {
+    version: 1,
+    enabled: typeof raw.enabled === "boolean" ? raw.enabled : DEFAULT_SETTINGS.enabled,
+    maxFileMb: clampInt(raw.maxFileMb, DEFAULT_SETTINGS.maxFileMb, 1, 100),
+    retentionDays: clampInt(raw.retentionDays, DEFAULT_SETTINGS.retentionDays, 1, 90),
+    maxRecordKb: clampInt(raw.maxRecordKb, DEFAULT_SETTINGS.maxRecordKb, 32, 2048),
+    updatedAt,
+  };
+}
 
 function isPathInside(rootDir, targetPath) {
   if (!rootDir || !targetPath) return false;
@@ -33,19 +65,40 @@ function parseJsonlRecord(line) {
   }
 }
 
+function resolveRecordCategory(record) {
+  return typeof record.category === "string" && record.category.trim()
+    ? record.category.trim()
+    : "parse";
+}
+
+function resolveRecordSeverity(record) {
+  if (typeof record.severity === "string" && record.severity.trim()) {
+    return record.severity.trim();
+  }
+  if (record.resultKind === "protocol_error" || record.resultKind === "runtime_error") {
+    return "error";
+  }
+  if (record.resultKind === "warning") return "warn";
+  return "info";
+}
+
 function toListItem(record) {
   const {
     rawResponse,
     extractedResponse,
     normalizedResponse,
+    stack,
     ...metadata
   } = record;
   return {
     ...metadata,
+    category: resolveRecordCategory(record),
+    severity: resolveRecordSeverity(record),
     hasRawPayload: Boolean(
       rawResponse !== undefined ||
       extractedResponse !== undefined ||
-      normalizedResponse !== undefined,
+      normalizedResponse !== undefined ||
+      stack !== undefined,
     ),
   };
 }
@@ -56,12 +109,15 @@ class ResponseParseDiagnosticsStore {
     this.filePath =
       options.filePath ||
       path.join(coreHome, "diagnostics", "response-parse.jsonl");
+    this.settingsFilePath =
+      options.settingsFilePath ||
+      path.join(coreHome, "diagnostics-settings.json");
     this.turnTracesDir =
       options.turnTracesDir ||
       path.join(coreHome, "diagnostics", "turn-traces");
-    this.retentionMs = Number.isFinite(options.retentionMs)
+    this.explicitRetentionMs = Number.isFinite(options.retentionMs)
       ? options.retentionMs
-      : DEFAULT_RETENTION_MS;
+      : null;
     this.maxListLimit = Number.isFinite(options.maxListLimit)
       ? Math.max(1, Math.min(DEFAULT_MAX_LIST_LIMIT, options.maxListLimit))
       : DEFAULT_MAX_LIST_LIMIT;
@@ -69,25 +125,77 @@ class ResponseParseDiagnosticsStore {
     this.storageError = false;
   }
 
+  getSettings() {
+    if (!fs.existsSync(this.settingsFilePath)) {
+      return { ...DEFAULT_SETTINGS };
+    }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.settingsFilePath, "utf8"));
+      return sanitizeDiagnosticsSettings(parsed);
+    } catch {
+      return { ...DEFAULT_SETTINGS };
+    }
+  }
+
+  saveSettings(patch = {}) {
+    const current = this.getSettings();
+    const merged = sanitizeDiagnosticsSettings({
+      ...current,
+      ...(patch && typeof patch === "object" ? patch : {}),
+      updatedAt: this.now().toISOString(),
+    });
+    fs.mkdirSync(path.dirname(this.settingsFilePath), {
+      recursive: true,
+      mode: 0o700,
+    });
+    fs.writeFileSync(this.settingsFilePath, `${JSON.stringify(merged, null, 2)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    return this.list();
+  }
+
+  getCurrentDiskBytes() {
+    let total = 0;
+    for (const candidate of [`${this.filePath}.1`, this.filePath]) {
+      if (!fs.existsSync(candidate)) continue;
+      try {
+        total += fs.statSync(candidate).size;
+      } catch {
+        // Ignore stat error
+      }
+    }
+    return total;
+  }
+
   list(filters = {}) {
     const allRecords = this.readRetainedRecords();
     const nowMs = this.now().getTime();
     const providers = new Set();
+    const categories = new Set();
     const errorCodes = new Set();
     let errors = 0;
+    let runtimeErrors = 0;
+    let warnings = 0;
     let toolCalls = 0;
     let finalAnswers = 0;
     let last24hErrors = 0;
 
     for (const record of allRecords) {
       providers.add(record.providerId);
+      categories.add(resolveRecordCategory(record));
       if (record.errorCode) errorCodes.add(record.errorCode);
-      if (record.resultKind === "protocol_error") {
+      if (record.resultKind === "protocol_error" || record.resultKind === "runtime_error") {
         errors += 1;
+        if (record.resultKind === "runtime_error") {
+          runtimeErrors += 1;
+        }
         const ts = Date.parse(record.timestamp);
         if (Number.isFinite(ts) && nowMs - ts <= DAY_MS) {
           last24hErrors += 1;
         }
+      } else if (record.resultKind === "warning") {
+        warnings += 1;
       } else if (record.resultKind === "tool_calls") {
         toolCalls += 1;
       } else if (record.resultKind === "final_answer") {
@@ -101,14 +209,19 @@ class ResponseParseDiagnosticsStore {
       summary: {
         total: allRecords.length,
         errors,
+        runtimeErrors,
+        warnings,
         toolCalls,
         finalAnswers,
         last24hErrors,
         providers: [...providers].sort(),
+        categories: [...categories].sort(),
         errorCodes: [...errorCodes].sort(),
       },
       filePath: this.filePath,
       storageError: this.storageError,
+      settings: this.getSettings(),
+      currentDiskBytes: this.getCurrentDiskBytes(),
     };
   }
 
@@ -116,8 +229,13 @@ class ResponseParseDiagnosticsStore {
     if (typeof recordId !== "string" || !recordId.trim()) return null;
     const cleanId = recordId.trim();
     const records = this.readRetainedRecords();
-    const record = records.find((item) => item.id === cleanId);
-    if (!record) return null;
+    const found = records.find((item) => item.id === cleanId);
+    if (!found) return null;
+    const record = {
+      ...found,
+      category: resolveRecordCategory(found),
+      severity: resolveRecordSeverity(found),
+    };
 
     const tracePath = this.resolveTurnTraceFile(record);
     let turnTraceAttempt = null;
@@ -159,6 +277,8 @@ class ResponseParseDiagnosticsStore {
 
   readRetainedRecords() {
     const nowMs = this.now().getTime();
+    const retentionMs =
+      this.explicitRetentionMs ?? this.getSettings().retentionDays * DAY_MS;
     const records = [];
     for (const candidate of [`${this.filePath}.1`, this.filePath]) {
       if (!fs.existsSync(candidate)) continue;
@@ -170,7 +290,7 @@ class ResponseParseDiagnosticsStore {
           if (!parsed) continue;
           const ts = Date.parse(parsed.timestamp);
           if (!Number.isFinite(ts)) continue;
-          if (nowMs - ts > this.retentionMs) continue;
+          if (nowMs - ts > retentionMs) continue;
           records.push(parsed);
         }
         this.storageError = false;
@@ -185,6 +305,10 @@ class ResponseParseDiagnosticsStore {
     const providerId =
       typeof filters.providerId === "string" && filters.providerId.trim()
         ? filters.providerId.trim()
+        : null;
+    const category =
+      typeof filters.category === "string" && filters.category.trim()
+        ? filters.category.trim()
         : null;
     const resultKind =
       typeof filters.resultKind === "string" && filters.resultKind.trim()
@@ -206,6 +330,7 @@ class ResponseParseDiagnosticsStore {
 
     return records.filter((record) => {
       if (providerId && record.providerId !== providerId) return false;
+      if (category && resolveRecordCategory(record) !== category) return false;
       if (resultKind && record.resultKind !== resultKind) return false;
       if (errorCode && record.errorCode !== errorCode) return false;
       if (onlyRetries && (!Number.isInteger(record.attempt) || record.attempt <= 1)) {

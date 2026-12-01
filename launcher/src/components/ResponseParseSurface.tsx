@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Copy } from "../i18n";
 import type {
+  DiagnosticsLogSettings,
   LauncherApi,
   ResponseParseDetailPayload,
   ResponseParseListSnapshot,
@@ -18,8 +19,17 @@ const DETAIL_TABS: { id: DetailTab; label: string }[] = [
 ];
 
 const KNOWN_PROVIDERS = ["chatgpt", "gemini", "ai-studio", "m365"];
+const KNOWN_CATEGORIES = ["parse", "browser", "quota", "loop_guard", "bridge"];
+const DEFAULT_STORAGE_SETTINGS: DiagnosticsLogSettings = {
+  version: 1,
+  enabled: true,
+  maxFileMb: 10,
+  retentionDays: 7,
+  maxRecordKb: 256,
+  updatedAt: null,
+};
 const TIME_RANGES: { id: string; label: string; sinceMs?: number }[] = [
-  { id: "all", label: "Last 7 days" },
+  { id: "all", label: "All retained" },
   { id: "24h", label: "Last 24 hours", sinceMs: 24 * 60 * 60 * 1000 },
   { id: "1h", label: "Last 1 hour", sinceMs: 60 * 60 * 1000 },
 ];
@@ -36,7 +46,9 @@ function formatBytes(bytes: number): string {
 }
 
 function resultLabel(kind: ResponseParseResultKind): string {
-  if (kind === "protocol_error") return "Error";
+  if (kind === "protocol_error") return "Parse error";
+  if (kind === "runtime_error") return "Runtime error";
+  if (kind === "warning") return "Warning";
   if (kind === "tool_calls") return "Tool calls";
   return "Final answer";
 }
@@ -130,6 +142,7 @@ export function ResponseParseSurface({
   const [snapshot, setSnapshot] = useState<ResponseParseListSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [providerFilter, setProviderFilter] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState("");
   const [resultFilter, setResultFilter] = useState("");
   const [errorCodeFilter, setErrorCodeFilter] = useState("");
   const [timeRange, setTimeRange] = useState("all");
@@ -141,6 +154,10 @@ export function ResponseParseSurface({
   const [activeTab, setActiveTab] = useState<DetailTab>("overview");
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearing, setClearing] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [draftSettings, setDraftSettings] = useState<DiagnosticsLogSettings>(DEFAULT_STORAGE_SETTINGS);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [settingsStatus, setSettingsStatus] = useState("");
   const tabRefs = useRef<Record<DetailTab, HTMLButtonElement | null>>({
     overview: null,
     extracted: null,
@@ -158,6 +175,7 @@ export function ResponseParseSurface({
     try {
       const next = await api.listResponseParseLogs({
         ...(providerFilter ? { providerId: providerFilter } : {}),
+        ...(categoryFilter ? { category: categoryFilter } : {}),
         ...(resultFilter ? { resultKind: resultFilter } : {}),
         ...(errorCodeFilter ? { errorCode: errorCodeFilter } : {}),
         ...(onlyRetries ? { onlyRetries: true } : {}),
@@ -165,12 +183,15 @@ export function ResponseParseSurface({
         ...(searchQuery.trim() ? { query: searchQuery.trim() } : {}),
       });
       setSnapshot(next);
+      if (next?.settings) {
+        setDraftSettings(next.settings);
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setLoading(false);
     }
-  }, [api, providerFilter, resultFilter, errorCodeFilter, onlyRetries, sinceMs, searchQuery, setError]);
+  }, [api, providerFilter, categoryFilter, resultFilter, errorCodeFilter, onlyRetries, sinceMs, searchQuery, setError]);
 
   useEffect(() => {
     void loadList();
@@ -204,6 +225,11 @@ export function ResponseParseSurface({
     return [...merged].sort();
   }, [snapshot]);
 
+  const categoryOptions = useMemo(() => {
+    const merged = new Set([...KNOWN_CATEGORIES, ...(snapshot?.summary.categories ?? [])]);
+    return [...merged];
+  }, [snapshot]);
+
   const handleClear = async () => {
     if (!confirmClear) {
       setConfirmClear(true);
@@ -229,6 +255,29 @@ export function ResponseParseSurface({
       await api.openResponseParseTurnTrace(selectedId);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  };
+
+  const handleSaveSettings = async (patch?: Partial<DiagnosticsLogSettings>) => {
+    setSavingSettings(true);
+    setSettingsStatus("");
+    try {
+      const target = patch ?? draftSettings;
+      const updated = await api.saveResponseParseSettings({
+        enabled: Boolean(target.enabled),
+        maxFileMb: Number(target.maxFileMb) || DEFAULT_STORAGE_SETTINGS.maxFileMb,
+        retentionDays: Number(target.retentionDays) || DEFAULT_STORAGE_SETTINGS.retentionDays,
+        maxRecordKb: Number(target.maxRecordKb) || DEFAULT_STORAGE_SETTINGS.maxRecordKb,
+      });
+      setSnapshot(updated);
+      if (updated?.settings) {
+        setDraftSettings(updated.settings);
+      }
+      setSettingsStatus(patch ? "Reset to defaults" : "Saved");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setSavingSettings(false);
     }
   };
 
@@ -271,11 +320,23 @@ export function ResponseParseSurface({
       <div className="content-scroll response-parse-surface">
         <header className="surface-header response-parse-header">
           <div>
-            <span>{copy.diagnostics}</span>
+            <span>{copy.monitoring}</span>
             <h1>{copy.responseParser}</h1>
             <p>{copy.responseParserSubtitle}</p>
           </div>
           <div className="response-parse-header-actions">
+            <button
+              type="button"
+              className="button-secondary"
+              aria-expanded={showSettings}
+              onClick={() => {
+                setShowSettings((prev) => !prev);
+                setSettingsStatus("");
+                if (snapshot?.settings) setDraftSettings(snapshot.settings);
+              }}
+            >
+              Storage settings
+            </button>
             <button
               type="button"
               className="button-secondary"
@@ -316,6 +377,99 @@ export function ResponseParseSurface({
           </div>
         </header>
 
+        {showSettings ? (
+          <section className="response-parse-settings-card" aria-label="Diagnostics storage settings">
+            <div className="response-parse-settings-meta">
+              <strong>Diagnostics Storage</strong>
+              <span className="performance-muted">
+                Disk usage: {formatBytes(snapshot?.currentDiskBytes ?? 0)} / ~
+                {(snapshot?.settings.maxFileMb ?? draftSettings.maxFileMb) * 2} MB max (2 rotated files)
+              </span>
+            </div>
+            <div className="response-parse-settings-grid">
+              <label className="response-parse-filter-checkbox">
+                <input
+                  type="checkbox"
+                  checked={draftSettings.enabled}
+                  onChange={(event) =>
+                    setDraftSettings((prev) => ({ ...prev, enabled: event.target.checked }))
+                  }
+                />
+                <span>Enable diagnostics logging</span>
+              </label>
+
+              <label className="response-parse-filter-field">
+                <span>Max file size (MB, 1–100)</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={draftSettings.maxFileMb}
+                  onChange={(event) =>
+                    setDraftSettings((prev) => ({
+                      ...prev,
+                      maxFileMb: Number(event.target.value),
+                    }))
+                  }
+                />
+              </label>
+
+              <label className="response-parse-filter-field">
+                <span>Retention (days, 1–90)</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={90}
+                  value={draftSettings.retentionDays}
+                  onChange={(event) =>
+                    setDraftSettings((prev) => ({
+                      ...prev,
+                      retentionDays: Number(event.target.value),
+                    }))
+                  }
+                />
+              </label>
+
+              <label className="response-parse-filter-field">
+                <span>Max payload / field (KB, 32–2048)</span>
+                <input
+                  type="number"
+                  min={32}
+                  max={2048}
+                  value={draftSettings.maxRecordKb}
+                  onChange={(event) =>
+                    setDraftSettings((prev) => ({
+                      ...prev,
+                      maxRecordKb: Number(event.target.value),
+                    }))
+                  }
+                />
+              </label>
+            </div>
+            <div className="response-parse-settings-actions">
+              <button
+                type="button"
+                className="button-secondary"
+                disabled={savingSettings}
+                onClick={() => void handleSaveSettings()}
+              >
+                {savingSettings ? "Saving…" : "Save"}
+              </button>
+              <button
+                type="button"
+                className="button-secondary"
+                disabled={savingSettings}
+                onClick={() => void handleSaveSettings(DEFAULT_STORAGE_SETTINGS)}
+              >
+                Reset defaults
+              </button>
+              <span className="performance-muted" role="status">
+                {settingsStatus}
+              </span>
+            </div>
+          </section>
+        ) : null}
+
         {snapshot?.storageError ? (
           <div className="performance-warning">
             Could not read or write diagnostics log file: <code>{snapshot.filePath}</code>
@@ -324,13 +478,16 @@ export function ResponseParseSurface({
 
         <div className="performance-grid">
           <div className="performance-metric">
-            <span>Total records (7d)</span>
+            <span>Total records ({snapshot?.settings.retentionDays ?? 7}d)</span>
             <strong>{snapshot?.summary.total ?? 0}</strong>
           </div>
           <div className="performance-metric">
-            <span>Protocol errors</span>
+            <span>Errors</span>
             <strong>{snapshot?.summary.errors ?? 0}</strong>
-            <small>{snapshot?.summary.last24hErrors ?? 0} in last 24h</small>
+            <small>
+              {snapshot?.summary.last24hErrors ?? 0} in last 24h ·{" "}
+              {snapshot?.summary.warnings ?? 0} warnings
+            </small>
           </div>
           <div className="performance-metric">
             <span>Tool calls</span>
@@ -360,6 +517,22 @@ export function ResponseParseSurface({
           </label>
 
           <label className="response-parse-filter-field">
+            <span>Category</span>
+            <select
+              aria-label="Category filter"
+              value={categoryFilter}
+              onChange={(event) => setCategoryFilter(event.target.value)}
+            >
+              <option value="">All categories</option>
+              {categoryOptions.map((category) => (
+                <option key={category} value={category}>
+                  {category}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="response-parse-filter-field">
             <span>Result</span>
             <select
               aria-label="Result filter"
@@ -367,7 +540,9 @@ export function ResponseParseSurface({
               onChange={(event) => setResultFilter(event.target.value)}
             >
               <option value="">All results</option>
-              <option value="protocol_error">Error</option>
+              <option value="protocol_error">Parse error</option>
+              <option value="runtime_error">Runtime error</option>
+              <option value="warning">Warning</option>
               <option value="tool_calls">Tool calls</option>
               <option value="final_answer">Final answer</option>
             </select>
@@ -440,6 +615,7 @@ export function ResponseParseSurface({
                 <tr>
                   <th scope="col">Time</th>
                   <th scope="col">Provider</th>
+                  <th scope="col">Category</th>
                   <th scope="col">Result</th>
                   <th scope="col">Error code</th>
                   <th scope="col">Attempt</th>
@@ -464,6 +640,11 @@ export function ResponseParseSurface({
                         </button>
                       </th>
                       <td>{item.providerId}</td>
+                      <td>
+                        <span className="response-parse-category-badge">
+                          {item.category || "parse"}
+                        </span>
+                      </td>
                       <td>
                         <span className={`response-parse-badge is-${item.resultKind}`}>
                           {resultLabel(item.resultKind)}
@@ -566,6 +747,13 @@ export function ResponseParseSurface({
                                 <dd>{detailRecord.providerId}</dd>
                               </div>
                               <div>
+                                <dt>Category / Severity</dt>
+                                <dd>
+                                  <code>{detailRecord.category || "parse"}</code> ·{" "}
+                                  <code>{detailRecord.severity || "info"}</code>
+                                </dd>
+                              </div>
+                              <div>
                                 <dt>Result</dt>
                                 <dd>{detailRecord.resultKind}</dd>
                               </div>
@@ -617,6 +805,8 @@ export function ResponseParseSurface({
                               </p>
                             ) : null}
                             {detailRecord.resultKind !== "protocol_error" &&
+                            detailRecord.resultKind !== "runtime_error" &&
+                            detailRecord.resultKind !== "warning" &&
                             !detailRecord.rawResponse &&
                             !detail.turnTraceAvailable ? (
                               <p className="performance-muted">
@@ -626,6 +816,11 @@ export function ResponseParseSurface({
                             <pre className="response-parse-code">
                               <code>{detailRecord.preview || "(empty preview)"}</code>
                             </pre>
+                            {detailRecord.stack ? (
+                              <pre className="response-parse-code">
+                                <code>{detailRecord.stack}</code>
+                              </pre>
+                            ) : null}
                           </div>
                         ) : null}
 

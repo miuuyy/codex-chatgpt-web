@@ -182,6 +182,7 @@ test("Response Parser UI, preload, IPC router và main.cjs được nối đầy
     "launcher:response-parse-list",
     "launcher:response-parse-detail",
     "launcher:response-parse-clear",
+    "launcher:response-parse-save-settings",
     "launcher:response-parse-open-trace",
   ]) {
     assert.match(ipcRouterSource, new RegExp(channel));
@@ -190,6 +191,7 @@ test("Response Parser UI, preload, IPC router và main.cjs được nối đầy
     "listResponseParseLogs",
     "getResponseParseDetail",
     "clearResponseParseLogs",
+    "saveResponseParseSettings",
     "openResponseParseTurnTrace",
   ]) {
     assert.match(preloadSource, new RegExp(`${method}:`));
@@ -199,4 +201,138 @@ test("Response Parser UI, preload, IPC router và main.cjs được nối đầy
   assert.match(surfaceSource, /role="tablist"/);
   assert.match(surfaceSource, /role="tabpanel"/);
   assert.match(surfaceSource, /role="status"/);
+  assert.match(surfaceSource, /aria-label="Category filter"/);
+});
+
+test("ResponseParseDiagnosticsStore hỗ trợ category filter, runtime_error, warning và mặc định parse cho log cũ", (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "launcher-rp-cat-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const diagDir = path.join(tmpDir, "diagnostics");
+  fs.mkdirSync(diagDir, { recursive: true });
+  const filePath = path.join(diagDir, "response-parse.jsonl");
+  const now = new Date("2026-12-01T12:00:00.000Z");
+
+  const legacyParseError = {
+    id: "rp_legacy",
+    timestamp: "2026-12-01T11:00:00.000Z",
+    providerId: "chatgpt",
+    resultKind: "protocol_error",
+    errorCode: "MISSING_RESPONSE_ENVELOPE",
+    rawLength: 20,
+    preview: "legacy",
+  };
+  const browserRuntimeError = {
+    id: "rp_browser",
+    timestamp: "2026-12-01T11:10:00.000Z",
+    providerId: "chatgpt",
+    category: "browser",
+    severity: "error",
+    resultKind: "runtime_error",
+    errorCode: "BROWSER_HARD_TIMEOUT",
+    errorMessage: "Timed out",
+    rawLength: 0,
+    preview: "Timed out",
+    stack: "BrowserHardTimeoutError: Timed out",
+  };
+  const loopWarning = {
+    id: "rp_loop_warn",
+    timestamp: "2026-12-01T11:20:00.000Z",
+    providerId: "gemini",
+    category: "loop_guard",
+    severity: "warn",
+    resultKind: "warning",
+    errorCode: "REPEATED_FAILED_TOOL_NUDGE",
+    errorMessage: "Loop nudge",
+    rawLength: 0,
+    preview: "Loop nudge",
+  };
+
+  fs.writeFileSync(
+    filePath,
+    [legacyParseError, browserRuntimeError, loopWarning].map((r) => JSON.stringify(r)).join("\n") + "\n",
+    "utf8",
+  );
+
+  const store = createResponseParseStore({ coreHome: tmpDir, now: () => now });
+  const all = store.list();
+  assert.equal(all.summary.total, 3);
+  assert.equal(all.summary.errors, 2);
+  assert.equal(all.summary.runtimeErrors, 1);
+  assert.equal(all.summary.warnings, 1);
+  assert.equal(all.summary.last24hErrors, 2);
+  assert.deepEqual(all.summary.categories, ["browser", "loop_guard", "parse"]);
+
+  const onlyParse = store.list({ category: "parse" });
+  assert.equal(onlyParse.records.length, 1);
+  assert.equal(onlyParse.records[0].id, "rp_legacy");
+  assert.equal(onlyParse.records[0].category, "parse");
+  assert.equal(onlyParse.records[0].severity, "error");
+
+  const onlyBrowser = store.list({ category: "browser", resultKind: "runtime_error" });
+  assert.equal(onlyBrowser.records.length, 1);
+  assert.equal(onlyBrowser.records[0].id, "rp_browser");
+  assert.equal(onlyBrowser.records[0].hasRawPayload, true);
+
+  const detail = store.detail("rp_browser");
+  assert.equal(detail.record.stack, "BrowserHardTimeoutError: Timed out");
+  assert.equal(detail.record.category, "browser");
+});
+
+test("ResponseParseDiagnosticsStore.saveSettings() lưu diagnostics-settings.json, clamp giá trị và cập nhật retentionDays + currentDiskBytes", (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "launcher-rp-settings-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const diagDir = path.join(tmpDir, "diagnostics");
+  fs.mkdirSync(diagDir, { recursive: true });
+  const filePath = path.join(diagDir, "response-parse.jsonl");
+  const now = new Date("2026-12-05T12:00:00.000Z");
+
+  const twoDaysAgo = {
+    id: "rp_2d",
+    timestamp: "2026-12-03T10:00:00.000Z",
+    providerId: "chatgpt",
+    resultKind: "final_answer",
+    rawLength: 10,
+    preview: "2d ago",
+  };
+  const recent = {
+    id: "rp_now",
+    timestamp: "2026-12-05T11:30:00.000Z",
+    providerId: "chatgpt",
+    resultKind: "tool_calls",
+    rawLength: 10,
+    preview: "now",
+  };
+  fs.writeFileSync(
+    filePath,
+    `${JSON.stringify(twoDaysAgo)}\n${JSON.stringify(recent)}\n`,
+    "utf8",
+  );
+
+  const store = createResponseParseStore({ coreHome: tmpDir, now: () => now });
+  const initial = store.list();
+  assert.equal(initial.settings.retentionDays, 7);
+  assert.equal(initial.summary.total, 2);
+  assert.ok(initial.currentDiskBytes > 0);
+
+  // Clamp biên ngoài khoảng (maxFileMb: 500 -> 100, retentionDays: 1, maxRecordKb: 1 -> 32)
+  const updated = store.saveSettings({
+    enabled: false,
+    maxFileMb: 500,
+    retentionDays: 1,
+    maxRecordKb: 1,
+  });
+  assert.equal(updated.settings.enabled, false);
+  assert.equal(updated.settings.maxFileMb, 100);
+  assert.equal(updated.settings.retentionDays, 1);
+  assert.equal(updated.settings.maxRecordKb, 32);
+  assert.equal(updated.summary.total, 1);
+  assert.equal(updated.records[0].id, "rp_now");
+
+  const savedRaw = JSON.parse(
+    fs.readFileSync(path.join(tmpDir, "diagnostics-settings.json"), "utf8"),
+  );
+  assert.equal(savedRaw.enabled, false);
+  assert.equal(savedRaw.maxFileMb, 100);
 });

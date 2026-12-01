@@ -469,6 +469,7 @@ export class WebTurnEngine {
       const describedToolNames: string[] = [];
       let lastFailedToolName: string | undefined;
       let lastProtocolError: { code: string; message: string } | undefined;
+      let recordedAttemptRuntimeError = false;
 
       let retryNextProfileId: string | undefined;
       try {
@@ -750,6 +751,25 @@ export class WebTurnEngine {
                 });
                 return validatedResult;
               } catch (attemptError) {
+                if (!turnRegistration.signal.aborted) {
+                  const recorded = responseParseDiagnostics.recordRuntimeError(
+                    attemptError,
+                    {
+                      providerId: this.definition.id,
+                      traceId: turnTraceId,
+                      traceFilePath: traceSession?.getFilePath(),
+                      conversationId: activeConversationId,
+                      attempt: describeRound * (maxRetries + 1) + attempt + 1,
+                      source: "web",
+                      rawResponse: rawWebResponseForTrace || undefined,
+                      extractedResponse: rawWebResponseForTrace || undefined,
+                      normalizedResponse: lastRaw || undefined,
+                    },
+                  );
+                  if (recorded) {
+                    recordedAttemptRuntimeError = true;
+                  }
+                }
                 traceSession?.recordAttemptOutcome({
                   rawWebResponse: rawWebResponseForTrace,
                   sanitizedWebResponse: lastRaw || undefined,
@@ -810,6 +830,17 @@ export class WebTurnEngine {
               console.warn(
                 `[${this.definition.logPrefix}] Phát hiện model lặp lại công cụ vừa lỗi (${repeatedToolName}); gửi nhắc sửa hướng nội bộ trước khi forward.`,
               );
+              responseParseDiagnostics.recordRuntimeEvent({
+                providerId: this.definition.id,
+                category: "loop_guard",
+                severity: "warn",
+                errorCode: "REPEATED_FAILED_TOOL_NUDGE",
+                errorMessage: `Phát hiện model lặp lại công cụ vừa lỗi (${repeatedToolName}); gửi nhắc sửa hướng nội bộ.`,
+                traceId: turnTraceId,
+                traceFilePath: traceSession?.getFilePath(),
+                conversationId: activeConversationId,
+                source: "web",
+              });
               roundPrompt = buildRepeatedFailedToolRecoveryPrompt({
                 toolName: repeatedToolName,
                 isApplyPatch:
@@ -968,6 +999,18 @@ export class WebTurnEngine {
             nudgedRepeatedFailure: didRepeatedFailedToolNudge,
           })
         ) {
+          responseParseDiagnostics.recordRuntimeEvent({
+            providerId: this.definition.id,
+            category: "loop_guard",
+            severity: "error",
+            errorCode: "LOOP_GUARD_ABORTED",
+            errorMessage:
+              "Ngắt vòng lặp công cụ tự động do vượt ngưỡng lặp lại hoặc giới hạn lượt.",
+            traceId: turnTraceId,
+            traceFilePath: traceSession?.getFilePath(),
+            conversationId: activeConversationId,
+            source: "web",
+          });
           if (!structuredOutputFormat) {
             this.sessionStore.commitTurnPrompt(
               sessionKey,
@@ -1103,7 +1146,28 @@ export class WebTurnEngine {
           });
           if (failover.shouldFailover && failover.nextProfileId) {
             retryNextProfileId = failover.nextProfileId;
+            responseParseDiagnostics.recordRuntimeEvent({
+              providerId: this.definition.id,
+              category: "quota",
+              severity: "warn",
+              errorCode: "QUOTA_PROFILE_FAILOVER",
+              errorMessage: `Profile '${currentProfileId || "default"}' hết hạn mức model '${parsed.modelId}'; tự động chuyển sang profile '${failover.nextProfileId}'.`,
+              traceId: turnTraceId,
+              traceFilePath: traceSession?.getFilePath(),
+              conversationId: activeConversationId,
+              source: "web",
+            });
           }
+        }
+
+        if (!turnRegistration.signal.aborted && !recordedAttemptRuntimeError) {
+          responseParseDiagnostics.recordRuntimeError(error, {
+            providerId: this.definition.id,
+            traceId: turnTraceId,
+            traceFilePath: traceSession?.getFilePath(),
+            conversationId: activeConversationId,
+            source: "web",
+          });
         }
 
         if (!retryNextProfileId) {

@@ -5,12 +5,20 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  BrowserHardTimeoutError,
+  BrowserIdleTimeoutError,
+} from "../src/adapters/web/browser";
+import {
+  DiagnosticsSettingsStore,
   ResponseParseDiagnostics,
   ResponseParseLogStore,
+  classifyRuntimeDiagnosticError,
+  sanitizeDiagnosticsLogSettings,
 } from "../src/adapters/web/diagnostics";
 import { AssistantResponseParser } from "../src/assistant/assistant-response-parser";
 import type { StrictWebResponseResult } from "../src/adapters/web/protocol/strict-response-parser";
@@ -293,5 +301,172 @@ describe("ResponseParseDiagnostics & ResponseParseLogStore", () => {
     expect(records[0].parserDurationMs).toBeGreaterThanOrEqual(0);
     expect(records[1].traceId).toBe("trace-json-ok");
     expect(records[1].rawResponse).toBeUndefined();
+  });
+
+  test("recordRuntimeEvent() và recordRuntimeError() phân loại browser, quota, loop_guard và bỏ qua AbortError", () => {
+    const dir = makeTempDir();
+    const filePath = join(dir, "unified-diagnostics.jsonl");
+    const store = new ResponseParseLogStore({ filePath });
+    const diagnostics = new ResponseParseDiagnostics(store);
+
+    // AbortError phải trả về null và không ghi log rác
+    const aborted = diagnostics.recordRuntimeError(
+      new DOMException("ChatGPT turn aborted", "AbortError"),
+      { providerId: "chatgpt", traceId: "trace-abort" },
+    );
+    expect(aborted).toBeNull();
+    expect(classifyRuntimeDiagnosticError(new DOMException("aborted", "AbortError"))).toBeNull();
+
+    // BrowserHardTimeoutError -> category: "browser", BROWSER_HARD_TIMEOUT
+    const hardTimeoutRec = diagnostics.recordRuntimeError(
+      new BrowserHardTimeoutError(60_000),
+      {
+        providerId: "chatgpt",
+        traceId: "trace-hard-timeout",
+        attempt: 1,
+        source: "web",
+      },
+    );
+    expect(hardTimeoutRec).not.toBeNull();
+    expect(hardTimeoutRec!.category).toBe("browser");
+    expect(hardTimeoutRec!.severity).toBe("error");
+    expect(hardTimeoutRec!.resultKind).toBe("runtime_error");
+    expect(hardTimeoutRec!.errorCode).toBe("BROWSER_HARD_TIMEOUT");
+    expect(hardTimeoutRec!.stack).toContain("BrowserHardTimeoutError");
+
+    // BrowserIdleTimeoutError -> category: "browser", BROWSER_IDLE_TIMEOUT
+    const idleRec = diagnostics.recordRuntimeError(
+      new BrowserIdleTimeoutError(15_000),
+      { providerId: "gemini", traceId: "trace-idle-timeout" },
+    );
+    expect(idleRec!.category).toBe("browser");
+    expect(idleRec!.errorCode).toBe("BROWSER_IDLE_TIMEOUT");
+
+    // Quota error -> category: "quota", INSUFFICIENT_QUOTA
+    const quotaRec = diagnostics.recordRuntimeError(
+      new Error("You've reached the daily chat limit (insufficient_quota)"),
+      { providerId: "m365-copilot", traceId: "trace-quota" },
+    );
+    expect(quotaRec!.category).toBe("quota");
+    expect(quotaRec!.errorCode).toBe("INSUFFICIENT_QUOTA");
+
+    // Model picker error -> category: "browser", MODEL_PICKER_ERROR
+    const pickerRec = diagnostics.recordRuntimeError(
+      new Error("Không thể chuyển sang model 'gpt-5.6-quick'"),
+      { providerId: "m365-copilot", traceId: "trace-picker" },
+    );
+    expect(pickerRec!.category).toBe("browser");
+    expect(pickerRec!.errorCode).toBe("MODEL_PICKER_ERROR");
+
+    // loop_guard warning
+    const warnRec = diagnostics.recordRuntimeEvent({
+      providerId: "chatgpt",
+      category: "loop_guard",
+      severity: "warn",
+      errorCode: "REPEATED_FAILED_TOOL_NUDGE",
+      errorMessage: "Phát hiện lặp apply_patch lỗi",
+      traceId: "trace-loop-warn",
+    });
+    expect(warnRec!.category).toBe("loop_guard");
+    expect(warnRec!.severity).toBe("warn");
+    expect(warnRec!.resultKind).toBe("warning");
+
+    // Parse record mặc định vẫn gắn category = "parse"
+    const parseRec = diagnostics.parseStrict("plain text without fence", {
+      providerId: "chatgpt",
+      traceId: "trace-parse-default",
+      source: "dom",
+    });
+    expect(parseRec.kind).toBe("protocol_error");
+
+    const all = store.snapshot().records;
+    expect(all.length).toBe(6);
+    expect(all[0].category).toBe("parse");
+    expect(all[0].severity).toBe("error");
+    expect(all[1].category).toBe("loop_guard");
+    expect(all[1].resultKind).toBe("warning");
+    expect(all[5].category).toBe("browser");
+  });
+
+  test("DiagnosticsSettingsStore clamp giá trị hợp lệ và ResponseParseLogStore hot-reload theo settings", () => {
+    expect(
+      sanitizeDiagnosticsLogSettings({
+        enabled: false,
+        maxFileMb: 0,
+        retentionDays: 999,
+        maxRecordKb: 10,
+      }),
+    ).toEqual({
+      version: 1,
+      enabled: false,
+      maxFileMb: 1,
+      retentionDays: 90,
+      maxRecordKb: 32,
+      updatedAt: null,
+    });
+
+    const dir = makeTempDir();
+    const settingsPath = join(dir, "diagnostics-settings.json");
+    const logPath = join(dir, "response-parse.jsonl");
+    const settingsStore = new DiagnosticsSettingsStore(settingsPath);
+    let currentNow = new Date("2026-12-01T12:00:00.000Z");
+    const logStore = new ResponseParseLogStore({
+      filePath: logPath,
+      settingsStore,
+      now: () => currentNow,
+    });
+
+    // Ghi 1 bản ghi với cấu hình maxRecordKb = 32 KB -> payload 40 KB bị cắt
+    writeFileSync(
+      settingsPath,
+      JSON.stringify({
+        version: 1,
+        enabled: true,
+        maxFileMb: 5,
+        retentionDays: 1,
+        maxRecordKb: 32,
+      }),
+      "utf8",
+    );
+    const bigRaw = "X".repeat(40 * 1024);
+    const rec = logStore.record(
+      { providerId: "chatgpt", traceId: "trace-32kb", source: "dom" },
+      {
+        kind: "protocol_error",
+        code: "MISSING_RESPONSE_ENVELOPE",
+        message: "err",
+        rawResponse: bigRaw,
+      },
+    );
+    expect(rec).not.toBeNull();
+    expect(rec!.truncated).toBe(true);
+    expect(Buffer.byteLength(rec!.rawResponse!, "utf8")).toBeLessThan(33 * 1024);
+
+    // Chuyển enabled: false -> ngừng ghi bản ghi mới (hot-reload không cần restart)
+    writeFileSync(
+      settingsPath,
+      JSON.stringify({
+        version: 1,
+        enabled: false,
+        maxFileMb: 5,
+        retentionDays: 1,
+        maxRecordKb: 32,
+      }),
+      "utf8",
+    );
+    const skipped = logStore.record(
+      { providerId: "chatgpt", traceId: "trace-disabled", source: "dom" },
+      {
+        kind: "protocol_error",
+        code: "MISSING_RESPONSE_ENVELOPE",
+        message: "err",
+        rawResponse: "ignored",
+      },
+    );
+    expect(skipped).toBeNull();
+
+    // Đẩy thời gian vượt quá retentionDays = 1 -> snapshot lọc bỏ bản ghi cũ
+    currentNow = new Date("2026-12-03T00:00:00.000Z");
+    expect(logStore.snapshot().records.length).toBe(0);
   });
 });

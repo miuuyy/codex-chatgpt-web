@@ -566,6 +566,8 @@ function LauncherShell({
                   label={copy.skills}
                   onClick={() => navigateSurface("skills")}
                 />
+              </SidebarGroup>
+              <SidebarGroup label={copy.monitoring}>
                 <SidebarItem
                   active={surface === "usage"}
                   badge={hasActiveLimitAlert ? <ActionDot tone="required" /> : null}
@@ -579,8 +581,6 @@ function LauncherShell({
                   label={copy.performance}
                   onClick={() => navigateSurface("performance")}
                 />
-              </SidebarGroup>
-              <SidebarGroup label={copy.diagnostics}>
                 <SidebarItem
                   active={surface === "response-parser"}
                   icon="logs"

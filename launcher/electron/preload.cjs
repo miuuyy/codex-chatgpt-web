@@ -57,6 +57,7 @@ contextBridge.exposeInMainWorld("codexWebLauncher", {
   listResponseParseLogs: (filters) => ipcRenderer.invoke("launcher:response-parse-list", filters),
   getResponseParseDetail: (recordId) => ipcRenderer.invoke("launcher:response-parse-detail", recordId),
   clearResponseParseLogs: () => ipcRenderer.invoke("launcher:response-parse-clear"),
+  saveResponseParseSettings: (patch) => ipcRenderer.invoke("launcher:response-parse-save-settings", patch),
   openResponseParseTurnTrace: (recordId) => ipcRenderer.invoke("launcher:response-parse-open-trace", recordId),
   saveUsageSettings: (settings, range) => ipcRenderer.invoke("launcher:usage-save-settings", settings, range),
   clearUsageHistory: (range) => ipcRenderer.invoke("launcher:usage-clear", range),
