@@ -13,6 +13,8 @@
 - Unit tests mới & mở rộng: `tests/performance-benchmark.test.ts` (19/19), `launcher/tests/fresh-surface-readiness.test.cjs` (10/10), `launcher/tests/fresh-prewarm-policy.test.cjs` (3/3), `launcher/tests/fresh-surface-pool.test.cjs`, `launcher/tests/performance.test.cjs`, `launcher/tests/browser-host.test.cjs`, `launcher/tests/control-server.test.cjs`, `tests/launcher-browser-host.test.ts`, `tests/web-turn-engine.test.ts`, `tests/assistant-routes-isolation.test.ts`.
 - Live E2E macOS (`CODEX_WEB_GPT_FRESH_POOL=1`):
   - **Gemini:** `fresh_prewarm_ready` `1020–1836 ms`; `fresh_pool` hit giảm `acquireMs` từ `2419.75 ms → 25.02–39.21 ms` và `timeToSubmitMs` từ `4399.82 ms → 1930.79–2516.05 ms` (model `4-hydrogen`/`auto` bị `MISSING_RESPONSE_ENVELOPE` ` ```xml `, `4-neon` dính stall 60s cả `cold` & `fresh_pool`).
-  - **AI Studio:** Chưa trigger được prewarm do upstream AI Studio báo `service is unavailable` / stall `230s` ở thời điểm test (`⏳ Chờ test lại khi upstream ổn định`).
-  - **ChatGPT (`B02B`):** `2/2` `valid: true`, xác nhận `FreshPrewarmPolicy` kích hoạt `browser.fresh_prewarm_skipped` (`memory_pressure`) khi `retainedTabs = 4..5` kéo RAM lên `2.0–2.7 GB`.
+  - **AI Studio:** Chưa trigger được prewarm do upstream AI Studio báo `service is unavailable` (`4-hydrogen`) hoặc stall `>80s–230s` (`4-neon`) ở thời điểm test (`⏳ Chờ test lại khi upstream ổn định`).
+  - **ChatGPT (`B02B`):**
+    - Nền RAM cao (`retainedTabs = 4..5`, `2.0–2.7 GB`): `2/2` `valid: true`, `FreshPrewarmPolicy` skip (`memory_pressure`).
+    - Nền Launcher sạch (`CODEX_WEB_GPT_RETAINED_TTL_MS=300000`, `CODEX_WEB_GPT_WARM_GRACE_MS=30000`, `--count 3 --gap-seconds 12`): `3/3` `valid: true`, Turn 2 hit `fresh_pool` (`acquireMs` `2618.97 ms → 90.08 ms`, `timeToSubmitMs` `5623.88 ms → 2575.68 ms`, `totalMs` `11.14 s → 6.79 s`), `medianPrewarmMs = 2178.41 ms`, và tự skip ở Turn 3 khi `rendererWorkingSetKb` đạt `2048 MB` (`retainedTabs = 3`).
   - **M365:** Đã loại trừ mặc định khỏi `FRESH_TEXT_TARGETS`.
