@@ -60,6 +60,16 @@ export function emitWebProtocolResponse(
     return;
   }
 
+  // Commentary (preamble) trước tool call được phát thành message `phase: "commentary"`
+  // để Codex CLI hiển thị đúng dạng ghi chú tiến độ thay vì final answer.
+  if (result.commentary) {
+    emit({
+      type: "text_delta",
+      text: result.commentary,
+      phase: "commentary",
+    });
+  }
+
   for (const rawCall of result.calls) {
     const mapped = WebToolBridge.mapToolCall(rawCall, clientTools);
     const callId = rawCall.id || createCallId();

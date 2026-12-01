@@ -98,9 +98,48 @@ Invoke-RestMethod -Uri "https://YOUR_HOST/api"
     }
   });
 
-  test("rejects mixed narrative and tool syntax instead of guessing intent", () => {
+  test("tách văn bản đứng trước tool call đầu tiên thành commentary thay vì hủy batch", () => {
     const raw = `<webResponse>
 Ví dụ tool call:
+<tool_call>{"name":"exec_command","arguments":{"cmd":"git status"}}</tool_call>
+</webResponse>`;
+    const result = parseStrictWebResponse(raw);
+    expect(result.kind).toBe("tool_calls");
+    if (result.kind === "tool_calls") {
+      expect(result.commentary).toBe("Ví dụ tool call:");
+      expect(result.calls.map(call => call.name)).toEqual(["exec_command"]);
+    }
+  });
+
+  test("gỡ thẻ <commentary> và giữ tool call", () => {
+    const raw = `<webResponse>
+<commentary>Mình sẽ kiểm tra **git** trước.</commentary>
+<tool_call>{"name":"exec_command","arguments":{"cmd":"git status"}}</tool_call>
+<tool_call>{"name":"exec_command","arguments":{"cmd":"git log -1"}}</tool_call>
+</webResponse>`;
+    const result = parseStrictWebResponse(raw);
+    expect(result.kind).toBe("tool_calls");
+    if (result.kind === "tool_calls") {
+      expect(result.commentary).toBe("Mình sẽ kiểm tra **git** trước.");
+      expect(result.calls).toHaveLength(2);
+    }
+  });
+
+  test("vẫn từ chối văn bản nằm sau tool call", () => {
+    const raw = `<webResponse>
+<tool_call>{"name":"exec_command","arguments":{"cmd":"git status"}}</tool_call>
+Xong rồi nhé.
+</webResponse>`;
+    const result = parseStrictWebResponse(raw);
+    expect(result.kind).toBe("protocol_error");
+    if (result.kind === "protocol_error") {
+      expect(result.code).toBe("MIXED_TOOL_AND_TEXT_CONTENT");
+    }
+  });
+
+  test("vẫn từ chối commentary chứa control marker ngoài code span", () => {
+    const raw = `<webResponse>
+Mình gọi thử <tool_call>{"name":"read_file"
 <tool_call>{"name":"exec_command","arguments":{"cmd":"git status"}}</tool_call>
 </webResponse>`;
     const result = parseStrictWebResponse(raw);
@@ -108,6 +147,43 @@ Ví dụ tool call:
     if (result.kind === "protocol_error") {
       expect(result.code).toBe("MIXED_TOOL_AND_TEXT_CONTENT");
     }
+  });
+
+  test("gộp 2 khối webResponse (khối đầu chỉ có chữ) thành commentary + tool call", () => {
+    const raw = [
+      "````markdown",
+      "<webResponse>",
+      "**Kết quả đối chiếu ban đầu:**",
+      "- Nhánh hiện tại: `feature/performance-metrics`.",
+      "</webResponse>",
+      "````",
+      "````markdown",
+      "<webResponse>",
+      '<tool_call>{"name":"exec_command","arguments":{"cmd":"git status"}}</tool_call>',
+      "</webResponse>",
+      "````",
+    ].join("\n");
+    const result = parseStrictWebResponse(raw);
+    expect(result.kind).toBe("tool_calls");
+    if (result.kind === "tool_calls") {
+      expect(result.commentary).toContain("Kết quả đối chiếu ban đầu");
+      expect(result.commentary).toContain("`feature/performance-metrics`");
+      expect(result.calls).toHaveLength(1);
+      expect(result.rawResponse).toBe(raw);
+    }
+  });
+
+  test("không gộp khi khối webResponse đầu chứa tool call", () => {
+    const raw = [
+      "<webResponse>",
+      '<tool_call>{"name":"exec_command","arguments":{"cmd":"pwd"}}</tool_call>',
+      "</webResponse>",
+      "<webResponse>",
+      '<tool_call>{"name":"exec_command","arguments":{"cmd":"ls"}}</tool_call>',
+      "</webResponse>",
+    ].join("\n");
+    const result = parseStrictWebResponse(raw);
+    expect(result.kind).toBe("protocol_error");
   });
 
   test("rejects plain final answers without the required transport fence", () => {

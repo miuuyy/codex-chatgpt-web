@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **131** | Web model chèn commentary trước tool call (hoặc tách 2 khối `<webResponse>`) bị chặn `MIXED_TOOL_AND_TEXT_CONTENT`, tốn retry; `templates.ts` thiếu `}` gây lỗi cú pháp | `chatgpt-web`, `web`, `prompt`, `protocol` | ⏳ Chờ User Test & Confirm | [131-web-commentary-before-tool-call.md](./131-web-commentary-before-tool-call.md) |
 | **130** | Gemini Mode/Model Picker thiếu readiness/CDP fallback, thiếu cross-turn document cache & `submitPrompt` Windows click timeout `1.5s` | `gemini`, `web`, `playwright`, `cdp`, `performance`, `cache` | ⏳ Chờ User Test & Confirm | [130-gemini-capability-picker-verified-cdp-fallback.md](./130-gemini-capability-picker-verified-cdp-fallback.md) |
 | **129** | Race condition khi cấp phát browser tab đồng thời, vượt capacity hoặc tạo trùng conversation surface | `launcher`, `electron`, `all-providers`, `performance` | ⏳ Chờ User Test & Confirm | [129-concurrent-cold-tab-allocation-race.md](./129-concurrent-cold-tab-allocation-race.md) |
 | **128** | ChatGPT upload nhiều ảnh lỗi HTTP 502 do chọn nhầm camera input không hỗ trợ multiple | `chatgpt`, `web`, `playwright`, `attachment` | ⏳ Chờ User Test & Confirm | [128-chatgpt-multiple-image-camera-input-selection.md](./128-chatgpt-multiple-image-camera-input-selection.md) |

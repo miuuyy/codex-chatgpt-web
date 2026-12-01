@@ -1,6 +1,6 @@
 /**
  * Các mẫu chỉ dẫn hệ thống (System Prompts) và lời nhắc thực thi công cụ (Tool Instructions)
- * dành riêng cho Microsoft 365 Copilot Web Adapter.
+ * dùng chung cho các Web Adapter (ChatGPT, Gemini, AI Studio, M365 Copilot).
  *
  * Tách biệt theo nguyên lý Single Responsibility Principle (SOLID):
  * Quản lý độc lập nội dung Prompt Engineering khỏi logic biên dịch ngữ cảnh.
@@ -27,9 +27,10 @@ Quy ước định dạng phản hồi (bắt buộc):
 
 2. Khi gọi công cụ hoặc sửa file (Action Turn):
    - Đặt các thẻ \`<tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` thẳng bên trong \`<webResponse>...</webResponse>\`.
-   - Không chèn lời dẫn ("Để mình kiểm tra...") hay thẻ \`<thought>\`/\`<thinking>\` ở lượt gọi tool. Có thể gọi nhiều \`<tool_call>\` song song nếu chỉ đọc/kiểm tra.
+   - Nếu muốn ghi chú ngắn tiến độ/ý định cho mình (1–3 câu), đặt trong DUY NHẤT 1 thẻ \`<commentary>...</commentary>\` ở ĐẦU \`<webResponse>\`, trước tất cả tool call. Không viết chữ chen giữa hoặc sau các tool call, không dùng thẻ \`<thought>\`/\`<thinking>\`. Có thể gọi nhiều \`<tool_call>\` song song nếu chỉ đọc/kiểm tra.
    - Mẫu function tool:
      <webResponse>
+     <commentary>(tùy chọn) Mình sẽ kiểm tra cấu trúc thư mục trước.</commentary>
      <tool_call>
      {"name": "<TOOL_NAME>", "arguments": {"<PARAM_NAME>": "<VALUE>"}}
      </tool_call>
@@ -149,7 +150,7 @@ Bạn quan sát trực tiếp hình ảnh đính kèm để phân tích giao di�
 export function buildShortOutputFormatAnchor(): string {
   return `---
 Format bắt buộc: bọc toàn bộ phản hồi trong DUY NHẤT 1 khối codeblock chứa đúng 1 cặp thẻ \`<webResponse>...</webResponse>\`.
-- Khi cần gọi tool: xuất TRỰC TIẾP các thẻ \`<tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` bên trong \`<webResponse>\`. TUYỆT ĐỐI KHÔNG viết lời dẫn, tóm tắt tiến độ, suy nghĩ hay giải thích trước/sau khi gọi tool; không mở quá 1 khối \`<webResponse>\` trong cùng một lượt.
+- Khi cần gọi tool: xuất các thẻ \`<tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` bên trong \`<webResponse>\`. Muốn ghi chú tiến độ thì đặt ngắn gọn trong 1 thẻ \`<commentary>...</commentary>\` ở đầu, trước mọi tool call; không viết chữ chen giữa/sau tool call và không mở quá 1 khối \`<webResponse>\` trong cùng một lượt.
 - Chỉ viết văn bản Markdown thuần bên trong \`<webResponse>\` ở lượt trả lời cuối cùng khi không còn gọi bất kỳ tool nào.`;
 }
 
@@ -269,13 +270,12 @@ export function formatUserInputAnswers(rawOutput: string): string {
 }
 
 /**
- * Lời nhắc định dạng nhẹ nhàng cho các lượt đàm thoại / hỏi đáp bình thường hàng ngày
+ * Lời nhắc định dạng cho các lượt đàm thoại / hỏi đáp bình thường hàng ngày.
+ * Dùng chung nội dung với anchor chuẩn để tránh lệch quy ước giữa các kịch bản.
  */
 export function buildPureConversationAnchor(): string {
-  return `---
-Format bắt buộc: bọc toàn bộ phản hồi trong DUY NHẤT 1 khối codeblock chứa đúng 1 cặp thẻ \`<webResponse>...</webResponse>\`.
-- Khi cần gọi tool: xuất TRỰC TIẾP các thẻ \`<tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` bên trong \`<webResponse>\`. TUYỆT ĐỐI KHÔNG viết lời dẫn, tóm tắt tiến độ, suy nghĩ hay giải thích trước/sau khi gọi tool; không mở quá 1 khối \`<webResponse>\` trong cùng một lượt.
-- Chỉ viết văn bản Markdown thuần bên trong \`<webResponse>\` ở lượt trả lời cuối cùng khi không còn gọi bất kỳ tool nào.`;
+  return buildShortOutputFormatAnchor();
+}
 
 export const PURE_CONVERSATION_ANCHOR = buildPureConversationAnchor();
 
@@ -352,7 +352,7 @@ export function buildFormatRetryPrompt(options: FormatRetryOptions): string {
 Bạn vui lòng chỉ sử dụng công cụ đang xuất hiện trong [MCP TOOL CATALOG] (hoặc gọi \`tools.describe\` / \`tool_search\` nếu cần mở khóa). Không gọi công cụ không tồn tại, rồi gửi lại theo đúng response sau nhé, nhớ trả lời vào codeblock nhé:
 
 <webResponse>
-... chỉ đặt các khối <tool_call> / <custom_tool_call name="apply_patch"> hoàn chỉnh (không kèm lời dẫn, không kèm <thought>), HOẶC nội dung câu trả lời dạng Markdown cuối cùng ...
+... chỉ đặt các khối <tool_call> / <custom_tool_call name="apply_patch"> hoàn chỉnh (có thể kèm 1 thẻ <commentary> ngắn ở đầu, không kèm <thought>), HOẶC nội dung câu trả lời dạng Markdown cuối cùng ...
 </webResponse>
 `;
   }
@@ -361,11 +361,11 @@ Bạn vui lòng chỉ sử dụng công cụ đang xuất hiện trong [MCP TOOL
     return `Bạn ơi, câu lệnh shell bạn yêu cầu vừa bị chính sách an toàn của IDE từ chối (chưa có công cụ nào được chạy ở lượt vừa rồi cả):
 - Điểm bị vấp: [${options.code}] ${options.message}
 
-Bạn vui lòng không sử dụng vòng lặp duyệt đọc file hàng loạt (foreach... Get-Content) hoặc wildcard (*.ext).
-Hãy đổi sang công cụ semantic phù hợp nếu công cụ đó có trong inventory hiện tại, hoặc dùng \`exec_command\` với đường dẫn cụ thể; sau đó gửi lại theo đúng response sau và cho vào codeblock nhé:
+Lệnh đọc nhiều file bằng wildcard (ví dụ \`Get-Content *.ts\`, \`cat *.ts\`) không được phép.
+Hãy liệt kê đường dẫn file cụ thể, hoặc dùng công cụ semantic phù hợp nếu công cụ đó có trong inventory hiện tại; sau đó gửi lại theo đúng response sau và cho vào codeblock nhé:
 
 <webResponse>
-... chỉ đặt các khối <tool_call> / <custom_tool_call name="apply_patch"> hoàn chỉnh (không kèm lời dẫn, không kèm <thought>), HOẶC nội dung câu trả lời Markdown cuối cùng ...
+... chỉ đặt các khối <tool_call> / <custom_tool_call name="apply_patch"> hoàn chỉnh (có thể kèm 1 thẻ <commentary> ngắn ở đầu, không kèm <thought>), HOẶC nội dung câu trả lời Markdown cuối cùng ...
 </webResponse>
 `;
   }
@@ -389,7 +389,7 @@ Bạn giúp mình gửi lại đúng nội dung bạn vừa định làm ở lư
 
 
 <webResponse>
-... chỉ đặt các khối <tool_call> / <custom_tool_call name="apply_patch"> hoàn chỉnh (không kèm lời dẫn, không kèm <thought>), HOẶC nội dung câu trả lời Markdown cuối cùng ...
+... chỉ đặt các khối <tool_call> / <custom_tool_call name="apply_patch"> hoàn chỉnh (có thể kèm 1 thẻ <commentary> ngắn ở đầu, không kèm <thought>), HOẶC nội dung câu trả lời Markdown cuối cùng ...
 </webResponse>
 `;
 }

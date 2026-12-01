@@ -34,6 +34,8 @@ export type StrictWebResponseResult =
   | {
     kind: "tool_calls";
     calls: StrictWebToolCall[];
+    /** Ghi chú tiến độ (preamble) model viết trước tool frame đầu tiên; chỉ hiển thị, không thực thi. */
+    commentary?: string;
     rawResponse: string;
   }
   | {
@@ -428,7 +430,7 @@ function buildMissingEnvelopeMessage(
   );
 
   lines.push(
-    "Nếu phản hồi nhằm thực thi action: phát lại toàn bộ action trong đúng một root response envelope hoàn chỉnh; không chèn final answer hoặc lời dẫn vào envelope.",
+    "Nếu phản hồi nhằm thực thi action: phát lại toàn bộ action trong đúng một root response envelope hoàn chỉnh; không chèn final answer vào envelope; ghi chú tiến độ (nếu có) chỉ đặt trong 1 thẻ <commentary> ở đầu envelope.",
     "Nếu phản hồi chỉ là final answer: giữ nguyên ý nghĩa, loại bỏ các reserved control marker trên hoặc diễn đạt chúng bằng ngôn ngữ tự nhiên; không chép nguyên cú pháp điều khiển.",
     "Chỉ phát lại phản hồi vừa bị từ chối, không tiếp tục sang bước mới."
   );
@@ -549,16 +551,81 @@ function parsePatchToolCall(
   return { name: "apply_patch", arguments: { input: patch } };
 }
 
+/** Khoảng trống hợp lệ giữa các envelope bị tách: chỉ whitespace và dòng fence markdown (``` / ````markdown). */
+const SPLIT_ENVELOPE_GAP_REGEX = /^(?:\s*`{3,}[\w-]*)*\s*$/;
+const SPLIT_ENVELOPE_BLOCK_REGEX = /<webResponse>([\s\S]*?)<\/webResponse>/g;
+const COMMENTARY_TAG_REGEX = /<\/?commentary\s*>/gi;
+/** Tool frame hợp lệ phải bắt đầu ở đầu dòng; nhắc tên thẻ giữa câu/inline code không bị coi là frame. */
+const LINE_START_TOOL_FRAME_REGEX = /(^|\n)[ \t]*(?=<tool_call>|<custom_tool_call name="apply_patch">)/;
+
+/**
+ * Gộp trường hợp model tách phản hồi thành nhiều khối `<webResponse>` liên tiếp
+ * (thường: khối đầu là commentary chữ thuần, khối cuối là tool call).
+ *
+ * Chỉ gộp khi:
+ * - Giữa/quanh các khối chỉ có whitespace hoặc dòng fence markdown.
+ * - Mọi khối trừ khối cuối không chứa control marker ngoài code span (tức chỉ là chữ).
+ * Trả về `null` để giữ nguyên hành vi strict cũ khi không thỏa điều kiện.
+ */
+function mergeSplitResponseEnvelopes(rawResponse: string): string | null {
+  const blocks = [...rawResponse.matchAll(SPLIT_ENVELOPE_BLOCK_REGEX)];
+  if (blocks.length < 2) return null;
+
+  let cursor = 0;
+  for (const block of blocks) {
+    const start = block.index ?? 0;
+    if (!SPLIT_ENVELOPE_GAP_REGEX.test(rawResponse.slice(cursor, start))) return null;
+    cursor = start + block[0].length;
+  }
+  if (!SPLIT_ENVELOPE_GAP_REGEX.test(rawResponse.slice(cursor))) return null;
+
+  const inners = blocks.map(block => block[1].trim());
+  const leadingTexts = inners.slice(0, -1).filter(Boolean);
+  const hasControlInLeading = leadingTexts.some(
+    text => detectReservedControlMarkers(stripMarkdownCode(text)).length > 0,
+  );
+  if (hasControlInLeading) return null;
+
+  return [
+    "````markdown",
+    ROOT_OPEN,
+    ...leadingTexts,
+    inners[inners.length - 1],
+    ROOT_CLOSE,
+    "````",
+  ].join("\n");
+}
+
+/** Gỡ thẻ `<commentary>` nằm ngoài code span/fence và chuẩn hóa khoảng trắng. */
+function unwrapCommentary(text: string): string {
+  const stripped = transformOutsideMarkdownCode(text, {
+    dropCode: false,
+    dropEmptyTransformedLines: true,
+    mapPlain: plain => plain.replace(COMMENTARY_TAG_REGEX, ""),
+  });
+  return stripped.replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/** Final answer giữ nguyên byte-for-byte, chỉ gỡ thẻ `<commentary>` khi model lỡ dùng nó ở lượt trả lời cuối. */
+function normalizeFinalAnswerContent(content: string): string {
+  return /<\/?commentary\s*>/i.test(content) ? unwrapCommentary(content) : content;
+}
+
 /**
  * Parser fail-closed cho response Web protocol (`<webResponse>`).
  *
  * Đây là framed protocol parser, không phải XML DOM parser tổng quát: phần final answer là Markdown
  * opaque và có thể chứa HTML/code không hợp lệ theo XML. Parser chỉ diễn giải các control frame
  * chính xác; nội dung Markdown không bao giờ được quét để suy đoán shell/JSON tool call.
+ *
+ * Commentary: văn bản Markdown đứng TRƯỚC tool frame đầu tiên (có hoặc không bọc `<commentary>`)
+ * được tách thành `commentary` để hiển thị như preamble, thay vì hủy cả batch. Văn bản chen giữa
+ * hoặc sau các tool frame, hay commentary chứa control marker, vẫn bị từ chối (fail-closed).
  */
 export function parseStrictWebResponse(rawResponse: string): StrictWebResponseResult {
-  const hasTransportFence = hasCompleteTransportFence(rawResponse);
-  const framed = unwrapTransportFence(rawResponse);
+  const effectiveResponse = mergeSplitResponseEnvelopes(rawResponse) ?? rawResponse;
+  const hasTransportFence = hasCompleteTransportFence(effectiveResponse);
+  const framed = unwrapTransportFence(effectiveResponse);
 
   if (!framed.trim()) {
     return protocolError(rawResponse, "EMPTY_RESPONSE", "Phản hồi Web không được rỗng.");
@@ -632,6 +699,25 @@ export function parseStrictWebResponse(rawResponse: string): StrictWebResponseRe
   const calls: StrictWebToolCall[] = [];
   let offset = 0;
   let sawToolFrame = false;
+  let commentary: string | undefined;
+
+  // Tách commentary: văn bản đứng trước tool frame đầu tiên (bắt đầu ở đầu dòng).
+  const firstFrameMatch = LINE_START_TOOL_FRAME_REGEX.exec(content);
+  if (firstFrameMatch) {
+    const frameStart = firstFrameMatch.index + firstFrameMatch[0].length;
+    const leading = content.slice(0, frameStart);
+    if (leading.trim()) {
+      if (detectReservedControlMarkers(stripMarkdownCode(leading)).length > 0) {
+        return protocolError(
+          rawResponse,
+          "MIXED_TOOL_AND_TEXT_CONTENT",
+          "Commentary trước tool call chứa control frame/tool syntax không đúng chuẩn; hủy toàn bộ atomic batch."
+        );
+      }
+      commentary = unwrapCommentary(leading) || undefined;
+      offset = frameStart;
+    }
+  }
 
   while (offset < content.length) {
     const whitespace = content.slice(offset).match(/^\s*/)?.[0] ?? "";
@@ -674,13 +760,13 @@ export function parseStrictWebResponse(rawResponse: string): StrictWebResponseRe
       );
     }
 
-    return { kind: "final_answer", content, rawResponse };
+    return { kind: "final_answer", content: normalizeFinalAnswerContent(content), rawResponse };
   }
 
   if (calls.length > 0) {
-    return { kind: "tool_calls", calls, rawResponse };
+    return { kind: "tool_calls", calls, ...(commentary ? { commentary } : {}), rawResponse };
   }
-  return { kind: "final_answer", content, rawResponse };
+  return { kind: "final_answer", content: normalizeFinalAnswerContent(content), rawResponse };
 }
 
 export {

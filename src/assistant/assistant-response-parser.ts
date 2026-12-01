@@ -302,10 +302,13 @@ export class AssistantResponseParser {
       };
     }
     if (strictResult.kind === "tool_calls") {
+      const mergedCommentary = [commentaryText, strictResult.commentary]
+        .filter((text): text is string => Boolean(text && text.trim()))
+        .join("\n\n");
       return {
         kind: "tool_calls",
         calls: strictResult.calls as StrictWebToolCall[],
-        ...(commentaryText ? { commentaryText } : {}),
+        ...(mergedCommentary ? { commentaryText: mergedCommentary } : {}),
         rawResponse,
       };
     }
