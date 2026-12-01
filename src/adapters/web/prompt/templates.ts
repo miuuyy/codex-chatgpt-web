@@ -273,8 +273,9 @@ export function formatUserInputAnswers(rawOutput: string): string {
  */
 export function buildPureConversationAnchor(): string {
   return `---
-Format bắt buộc: bọc toàn bộ phản hồi trong codeblock duy nhất chứa \`<webResponse>...</webResponse>\` (Markdown thuần để trả lời, hoặc \`<tool_call>\` / \`<custom_tool_call name="apply_patch">\` nếu cần thao tác).`;
-}
+Format bắt buộc: bọc toàn bộ phản hồi trong DUY NHẤT 1 khối codeblock chứa đúng 1 cặp thẻ \`<webResponse>...</webResponse>\`.
+- Khi cần gọi tool: xuất TRỰC TIẾP các thẻ \`<tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` bên trong \`<webResponse>\`. TUYỆT ĐỐI KHÔNG viết lời dẫn, tóm tắt tiến độ, suy nghĩ hay giải thích trước/sau khi gọi tool; không mở quá 1 khối \`<webResponse>\` trong cùng một lượt.
+- Chỉ viết văn bản Markdown thuần bên trong \`<webResponse>\` ở lượt trả lời cuối cùng khi không còn gọi bất kỳ tool nào.`;
 
 export const PURE_CONVERSATION_ANCHOR = buildPureConversationAnchor();
 
