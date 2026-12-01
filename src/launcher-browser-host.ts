@@ -524,6 +524,8 @@ export async function inspectLauncherBrowserHost(
 
 export const LAUNCHER_SESSION_INSPECTION_TIMEOUT_MS = 30_000;
 
+export type LauncherAcquisitionKind = "cold" | "fresh_pool" | "retained";
+
 export type LauncherTurnActivity =
   | {
       phase: "start";
@@ -580,6 +582,7 @@ export async function notifyLauncherTurn(
   surfaceId?: string;
   targetId?: string;
   reused?: boolean;
+  acquisitionKind?: LauncherAcquisitionKind;
   connectorBound?: boolean;
   conversationId?: string;
   cancelledByUser?: boolean;
@@ -622,6 +625,12 @@ export async function notifyLauncherTurn(
       if (typeof body.reused !== "boolean") {
         throw new Error("Launcher browser control channel returned an invalid reuse state");
       }
+      if (body.acquisitionKind !== undefined
+        && body.acquisitionKind !== "cold"
+        && body.acquisitionKind !== "fresh_pool"
+        && body.acquisitionKind !== "retained") {
+        throw new Error("Launcher browser control channel returned an invalid acquisition kind");
+      }
       if (typeof body.connectorBound !== "boolean") {
         throw new Error("Launcher browser control channel returned an invalid connector state");
       }
@@ -634,6 +643,7 @@ export async function notifyLauncherTurn(
         surfaceId: body.surfaceId,
         ...(typeof body.targetId === "string" && body.targetId.trim() ? { targetId: body.targetId.trim() } : {}),
         reused: body.reused,
+        ...(body.acquisitionKind ? { acquisitionKind: body.acquisitionKind as LauncherAcquisitionKind } : {}),
         connectorBound: body.connectorBound,
         ...(typeof body.performanceRecordingId === "string"
           ? { performanceRecordingId: body.performanceRecordingId }

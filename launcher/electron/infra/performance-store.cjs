@@ -110,8 +110,14 @@ function sanitizeTurn(raw) {
   if (["completed", "failed", "aborted"].includes(raw.status)) {
     result.status = raw.status;
   }
-  if (["cold", "retained", "preloaded", "local", "unknown"].includes(raw.allocation)) {
+  if (["cold", "fresh_pool", "retained", "preloaded", "local", "unknown"].includes(raw.allocation)) {
     result.allocation = raw.allocation;
+  }
+  if (["cold", "fresh_pool", "retained"].includes(raw.acquisitionKind)) {
+    result.acquisitionKind = raw.acquisitionKind;
+  }
+  if (["new", "resume", "unknown"].includes(raw.conversationIntent)) {
+    result.conversationIntent = raw.conversationIntent;
   }
   const attempt = nonNegative(raw.attempt);
   if (attempt !== undefined) result.attempt = attempt;

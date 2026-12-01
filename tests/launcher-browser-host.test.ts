@@ -561,3 +561,32 @@ test("readLauncherBrowserHostDescriptor chấp nhận partition đa profile cho 
     expect(parsed.partition).toBe(partition);
   }
 });
+
+test("notifyLauncherTurn truyền acquisitionKind fresh_pool và reject giá trị không hợp lệ", async () => {
+  let mode: "valid" | "invalid" = "valid";
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch() {
+      return Response.json({
+        surfaceId: "a".repeat(32),
+        reused: false,
+        acquisitionKind: mode === "valid" ? "fresh_pool" : "invalid_kind",
+        connectorBound: false,
+      });
+    },
+  });
+  try {
+    const descriptor = descriptorFile(`http://127.0.0.1:${server.port}`);
+    const activity = { phase: "start" as const, traceId: "acq-kind-check", helperPid: process.pid };
+    await expect(notifyLauncherTurn(descriptor, activity)).resolves.toMatchObject({
+      reused: false,
+      acquisitionKind: "fresh_pool",
+    });
+
+    mode = "invalid";
+    await expect(notifyLauncherTurn(descriptor, activity)).rejects.toThrow("invalid acquisition kind");
+  } finally {
+    server.stop(true);
+  }
+});

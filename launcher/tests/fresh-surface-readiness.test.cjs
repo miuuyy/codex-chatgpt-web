@@ -169,3 +169,67 @@ test("Readiness probe errors do not propagate to foreground acquisition", async 
   };
   assert.equal(await domFailure.verify(), false);
 });
+
+test("Background prewarm poll waits for SPA hydration and stops early on abort or URL drift", async () => {
+  const hydrating = fixture();
+  hydrating.state.auth.profileMenu = false;
+  hydrating.state.result.ready = false;
+  let attempts = 0;
+  hydrating.provider.probeAuthentication = async () => {
+    attempts++;
+    if (attempts >= 3) {
+      hydrating.state.auth.profileMenu = true;
+      hydrating.state.result.ready = true;
+    }
+    return hydrating.state.auth;
+  };
+  assert.equal(
+    await verifyFreshTextSurface(hydrating.provider, hydrating.contents, hydrating.identity, {
+      timeoutMs: 500,
+      pollTimeoutMs: 500,
+      pollIntervalMs: 10,
+    }),
+    true,
+  );
+  assert.equal(attempts, 3);
+
+  const drifted = fixture();
+  drifted.state.result.ready = false;
+  let driftAttempts = 0;
+  drifted.provider.probeAuthentication = async () => {
+    driftAttempts++;
+    if (driftAttempts === 2) {
+      drifted.state.url = "https://chatgpt.com/c/stale123";
+    }
+    return drifted.state.auth;
+  };
+  assert.equal(
+    await verifyFreshTextSurface(drifted.provider, drifted.contents, drifted.identity, {
+      timeoutMs: 500,
+      pollTimeoutMs: 500,
+      pollIntervalMs: 10,
+    }),
+    false,
+  );
+  assert.equal(driftAttempts, 2);
+
+  const controller = new AbortController();
+  const aborted = fixture();
+  aborted.state.result.ready = false;
+  let abortAttempts = 0;
+  aborted.provider.probeAuthentication = async () => {
+    abortAttempts++;
+    if (abortAttempts === 1) controller.abort(new Error("cancelled"));
+    return aborted.state.auth;
+  };
+  assert.equal(
+    await verifyFreshTextSurface(aborted.provider, aborted.contents, aborted.identity, {
+      signal: controller.signal,
+      timeoutMs: 500,
+      pollTimeoutMs: 500,
+      pollIntervalMs: 50,
+    }),
+    false,
+  );
+  assert.equal(abortAttempts, 1);
+});

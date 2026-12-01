@@ -261,6 +261,7 @@ export function PerformanceSurface({ api, copy }: { api: LauncherApi; copy: Copy
               <>
                 <div className="performance-grid">
                   <Metric label="Warm retained tabs" value={numeric(sample?.warmTabs)} />
+                  <Metric label="Fresh pool tabs" value={numeric(sample?.preloadedTabs)} />
                   <Metric label="Primary views" value={numeric(sample?.primaryViews)} />
                   <Metric label="Renderer processes" value={numeric(sample?.rendererCount)} />
                   <Metric label="Electron processes" value={numeric(sample?.processCount)} />
@@ -325,11 +326,12 @@ export function PerformanceSurface({ api, copy }: { api: LauncherApi; copy: Copy
 
             {view === "benchmarks" ? (
               <>
-                <h2 className="section-heading">Cold vs retained acquisition</h2>
+                <h2 className="section-heading">Cold, fresh pool vs retained acquisition</h2>
                 <p className="performance-muted">Descriptive baseline from completed turns in this session. Compare equivalent provider/model/workload conditions before attributing differences to tab reuse.</p>
                 <DataTable label="Acquisition baseline" headers={["Allocation", "Turns", "Median acquire", "P95 acquire", "Median total", "P95 total"]}>
-                  {(["cold", "retained"] as const).map(allocation => {
-                    const group = completed.filter(turn => turn.allocation === allocation);
+                  {(["cold", "fresh_pool", "retained"] as const).map(allocation => {
+                    const group = completed.filter(turn =>
+                      (turn.acquisitionKind ?? turn.allocation) === allocation);
                     const acquisition = metricValues(group, "acquireMs");
                     const total = metricValues(group, "totalMs");
                     return (

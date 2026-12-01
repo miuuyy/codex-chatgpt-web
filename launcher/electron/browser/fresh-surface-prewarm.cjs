@@ -81,12 +81,23 @@ async function createFreshTextSurface({
     }
   };
 
-  const guardDocumentChange = (_event, detailsOrUrl, _isInPlace, isMainFrame) => {
+  const guardFullNavigation = (_event, detailsOrUrl, isInPlaceArg, isMainFrameArg) => {
     if (!verifying) return;
-    const mainFrame = typeof detailsOrUrl === "object"
-      ? detailsOrUrl?.isMainFrame
-      : isMainFrame;
-    if (mainFrame !== false) invalidate("document-changed");
+    const isObj = detailsOrUrl && typeof detailsOrUrl === "object";
+    const mainFrame = isObj ? detailsOrUrl.isMainFrame : isMainFrameArg;
+    const inPlace = isObj ? detailsOrUrl.isInPlace : isInPlaceArg;
+    if (mainFrame !== false && inPlace !== true) invalidate("document-changed");
+  };
+
+  const guardInPageNavigation = (_event, detailsOrUrl, isMainFrameArg) => {
+    if (!verifying) return;
+    const isObj = detailsOrUrl && typeof detailsOrUrl === "object";
+    const mainFrame = isObj ? detailsOrUrl.isMainFrame : isMainFrameArg;
+    const url = isObj ? detailsOrUrl.url : detailsOrUrl;
+    if (mainFrame !== false
+      && !matchesFreshTextTarget(identity.providerId, identity.bootstrapTarget, url)) {
+      invalidate("document-changed");
+    }
   };
 
   let abortHandler;
@@ -108,8 +119,8 @@ async function createFreshTextSurface({
         contents.setWindowOpenHandler(() => ({ action: "deny" }));
         listen("will-navigate", guardNavigation);
         listen("will-redirect", guardNavigation);
-        listen("did-start-navigation", guardDocumentChange);
-        listen("did-navigate-in-page", guardDocumentChange);
+        listen("did-start-navigation", guardFullNavigation);
+        listen("did-navigate-in-page", guardInPageNavigation);
         listen("render-process-gone", () => invalidate("renderer-gone"));
         listen("destroyed", () => invalidate("renderer-destroyed"));
 
@@ -128,7 +139,12 @@ async function createFreshTextSurface({
         lifetime.throwIfAborted();
         verifying = true;
         if (!isCurrent(documentGeneration)
-          || !await verifyFreshTextSurface(provider, contents, identity, { signal: lifetime })) {
+          || !await verifyFreshTextSurface(provider, contents, identity, {
+            signal: lifetime,
+            timeoutMs: 3000,
+            pollTimeoutMs: 10_000,
+            pollIntervalMs: 250,
+          })) {
           throw new Error("Fresh surface readiness rejected");
         }
         lifetime.throwIfAborted();

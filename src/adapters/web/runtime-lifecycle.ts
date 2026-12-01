@@ -1,6 +1,9 @@
 import type { Page } from "playwright-core";
 import type { CodexParsedRequest } from "../../types";
-import type { LauncherBrowserConnection } from "../../launcher-browser-host";
+import type {
+  LauncherAcquisitionKind,
+  LauncherBrowserConnection,
+} from "../../launcher-browser-host";
 import {
   closeLauncherBrowserTurn,
   endLauncherBrowserTurn,
@@ -39,6 +42,7 @@ export interface AcquiredWebTurnSurface {
   surfaceId?: string;
   leaseConversationId?: string;
   launcherReused: boolean;
+  acquisitionKind?: LauncherAcquisitionKind;
   leaseStarted: boolean;
   heartbeat?: () => Promise<void>;
 }
@@ -92,6 +96,7 @@ export async function acquireWebTurnSurface(options: {
   let surfaceId: string | undefined;
   let leaseConversationId: string | undefined;
   let launcherReused = false;
+  let acquisitionKind: LauncherAcquisitionKind | undefined;
   let leaseStarted = false;
   let launcherError: Error | null = null;
 
@@ -131,6 +136,7 @@ export async function acquireWebTurnSurface(options: {
         surfaceId = session.surfaceId;
         leaseConversationId = session.conversationId;
         launcherReused = session.reused;
+        acquisitionKind = session.acquisitionKind;
         launcherConnection = session.connection;
         page = session.connection.page;
       }
@@ -175,6 +181,7 @@ export async function acquireWebTurnSurface(options: {
     surfaceId,
     leaseConversationId,
     launcherReused,
+    ...(acquisitionKind ? { acquisitionKind } : {}),
     leaseStarted,
     heartbeat:
       descriptorPath && leaseStarted

@@ -30,6 +30,7 @@ interface TraceMetadata {
   threadId: string;
   traceId: string;
   capturedAt: number;
+  acquisitionKind?: string;
 }
 
 interface BenchmarkOptions {
@@ -127,7 +128,12 @@ async function readTraceMetadata(root: string, since: number): Promise<TraceMeta
         const capturedAt = Date.parse(String(meta.capturedAt ?? ""));
         if (typeof meta.threadId === "string" && typeof meta.turnTraceId === "string"
           && Number.isFinite(capturedAt) && capturedAt >= since - 1000) {
-          result.push({ threadId: meta.threadId, traceId: meta.turnTraceId, capturedAt });
+          result.push({
+            threadId: meta.threadId,
+            traceId: meta.turnTraceId,
+            capturedAt,
+            ...(typeof meta.acquisitionKind === "string" ? { acquisitionKind: meta.acquisitionKind } : {}),
+          });
         }
       } catch {
         // Trace chưa ghi xong hoặc không hợp lệ: không suy đoán correlation.
@@ -180,7 +186,10 @@ export function evaluateRecording(
   if (Object.values(object(data.dropped)).some(value => typeof value === "number" && value > 0)) reasons.push("records_dropped");
   if (samples.length < 2) reasons.push("insufficient_resource_samples");
   if (foreign.length) reasons.push("unattributed_browser_turns");
-  if (owned.some(turn => turn.modelId !== MODEL || turn.providerId !== "chatgpt")) reasons.push("unexpected_provider_or_model");
+  if (owned.some(turn =>
+    turn.providerId !== "chatgpt"
+    || (turn.modelId !== MODEL && !(benchmark === "B06" && turn.status === "aborted" && turn.modelId === undefined))
+  )) reasons.push("unexpected_provider_or_model");
   if (new Set(owned.map(turn => turn.profileId)).size > 1) reasons.push("profile_changed");
   const matchedByInvocation = invocations.map((_, index) =>
     owned.filter(turn => typeof turn.traceId === "string"
@@ -197,9 +206,18 @@ export function evaluateRecording(
   if (benchmark === "B01" && (turns.length || samples.some(sample => sample.runningTabs !== 0))) {
     reasons.push("idle_workload_detected");
   }
+  const resolveAcquisitionKind = (turn: JsonObject): string => {
+    if (typeof turn.acquisitionKind === "string" && turn.acquisitionKind) return turn.acquisitionKind;
+    if (typeof turn.allocation === "string" && turn.allocation) return turn.allocation;
+    return "unknown";
+  };
+  const isNewSurfaceAllocation = (turn: JsonObject): boolean => {
+    const kind = resolveAcquisitionKind(turn);
+    return kind === "cold" || kind === "fresh_pool";
+  };
   if (benchmark === "B02B" || benchmark === "B05") {
     if (new Set(invocations.map(invocation => invocation.threadId)).size !== invocations.length
-      || matchedByInvocation.some(group => !group.some(turn => turn.status === "completed" && turn.allocation === "cold"))) {
+      || matchedByInvocation.some(group => !group.some(turn => turn.status === "completed" && isNewSurfaceAllocation(turn)))) {
       reasons.push("cold_allocation_not_verified");
     }
   }
@@ -207,7 +225,7 @@ export function evaluateRecording(
     group.length === 1 && group[0].status === "completed" ? group[0] : undefined);
   if (benchmark === "B03" || benchmark === "B04") {
     const seed = mainTurns[0];
-    if (!seed?.tabId || seed.allocation !== "cold"
+    if (!seed?.tabId || !isNewSurfaceAllocation(seed)
       || mainTurns.length < 2
       || invocations.some(invocation => invocation.threadId !== invocations[0].threadId)
       || mainTurns.slice(1).some(turn => !turn || turn.tabId !== seed.tabId || turn.allocation !== "retained")) {
@@ -238,8 +256,10 @@ export function evaluateRecording(
     const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
     return sorted.length ? sorted[Math.max(0, Math.ceil(p * sorted.length) - 1)] : null;
   };
-  const groups = ["cold", "retained"].map(allocation => {
-    const group = completed.filter(turn => turn.allocation === allocation);
+  const hasFreshPoolTurns = completed.some(turn => resolveAcquisitionKind(turn) === "fresh_pool");
+  const allocationGroups = hasFreshPoolTurns ? ["cold", "retained", "fresh_pool"] : ["cold", "retained"];
+  const groups = allocationGroups.map(allocation => {
+    const group = completed.filter(turn => resolveAcquisitionKind(turn) === allocation);
     const timing = (key: string) => group.map(turn => object(turn.timings)[key])
       .filter((value): value is number => typeof value === "number");
     const cacheHits = group.filter(turn => turn.capabilityCache === "hit");
@@ -279,9 +299,27 @@ export function evaluateRecording(
       },
     };
   });
+  const eligibleNewTurns = completed.filter(turn => {
+    const kind = resolveAcquisitionKind(turn);
+    return kind === "fresh_pool" || (kind === "cold" && turn.conversationIntent !== "resume");
+  });
+  const freshHits = eligibleNewTurns.filter(turn => resolveAcquisitionKind(turn) === "fresh_pool");
+  const freshColdFallbacks = eligibleNewTurns.length - freshHits.length;
+  const freshTiming = (key: string) => freshHits.map(turn => object(turn.timings)[key])
+    .filter((value): value is number => typeof value === "number");
+  const freshPool = {
+    hits: freshHits.length,
+    coldFallbacks: freshColdFallbacks,
+    eligibleNewTurns: eligibleNewTurns.length,
+    hitRate: eligibleNewTurns.length ? freshHits.length / eligibleNewTurns.length : null,
+    medianAcquireMs: percentile(freshTiming("acquireMs"), 0.5),
+    p95AcquireMs: percentile(freshTiming("acquireMs"), 0.95),
+    medianTotalMs: percentile(freshTiming("totalMs"), 0.5),
+    p95TotalMs: percentile(freshTiming("totalMs"), 0.95),
+  };
   const resourceSummary = Object.fromEntries([
     "cpuPercent", "workingSetKb", "rendererWorkingSetKb",
-    "runningTabs", "retainedTabs", "warmTabs",
+    "runningTabs", "retainedTabs", "warmTabs", "preloadedTabs",
     "pendingSlotWaiters", "pendingKeyWaiters",
   ].map(key => {
     const values = samples.map(sample => sample[key])
@@ -300,6 +338,7 @@ export function evaluateRecording(
     unattributedTurnCount: foreign.length,
     completedTurnCount: completed.length,
     groups,
+    freshPool,
     // Không trộn resource metrics với số liệu đã lọc theo trace khi workload bị nhiễu.
     resourceMetricsUsable: reasons.length === 0,
     resourceSampleCount: samples.length,

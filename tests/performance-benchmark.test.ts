@@ -290,6 +290,22 @@ describe("PerformanceBenchmarkRunner", () => {
       { ...turn("trace-a", "cold"), status: "aborted" },
     ]), [call], traces);
     expect(result.valid).toBe(true);
+    const earlyAbort = evaluateRecording("B06", session([
+      {
+        traceId: "trace-a",
+        providerId: "chatgpt",
+        profileId: "default",
+        allocation: "unknown",
+        status: "aborted",
+        timings: { acquireMs: 280, totalMs: 280 },
+      },
+    ]), [call], traces);
+    expect(earlyAbort.valid).toBe(true);
+    const wrongModelAbort = evaluateRecording("B06", session([
+      { ...turn("trace-a", "cold"), modelId: "gemini/other", status: "aborted" },
+    ]), [call], traces);
+    expect(wrongModelAbort.valid).toBe(false);
+    expect(wrongModelAbort.reasons).toContain("unexpected_provider_or_model");
     const invalid = evaluateRecording("B06", session([
       turn("trace-a", "cold"),
     ]), [call], traces);
@@ -350,5 +366,68 @@ describe("PerformanceBenchmarkRunner", () => {
     expect(result.valid).toBe(false);
     expect(result.reasons).toContain("recording_not_closed");
     expect(result.reasons).toContain("records_dropped");
+  });
+
+  test("B02B và B05 tính freshPool.hitRate, groups fresh_pool và chấp nhận fresh_pool seed trong B03", () => {
+    const otherThread = "01a22ab9-0307-7892-aeba-0e8d056669e8";
+    const b02bResult = evaluateRecording("B02B", session([
+      { ...turn("trace-cold", "cold"), acquisitionKind: "cold", conversationIntent: "new" },
+      {
+        ...turn("trace-fresh", "fresh_pool", "tab-b"),
+        acquisitionKind: "fresh_pool",
+        conversationIntent: "new",
+        timings: { acquireMs: 120, totalMs: 12000 },
+      },
+    ]), [
+      invocation("cold-1", 1000, 5000),
+      { ...invocation("cold-2", 10000, 15000), threadId: otherThread },
+    ], [
+      { threadId, traceId: "trace-cold", capturedAt: 2000, acquisitionKind: "cold" },
+      { threadId: otherThread, traceId: "trace-fresh", capturedAt: 11000, acquisitionKind: "fresh_pool" },
+    ]);
+    expect(b02bResult.valid).toBe(true);
+    expect(b02bResult.freshPool).toMatchObject({
+      hits: 1,
+      coldFallbacks: 1,
+      eligibleNewTurns: 2,
+      hitRate: 0.5,
+      medianAcquireMs: 120,
+      medianTotalMs: 12000,
+    });
+    expect(b02bResult.groups).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ allocation: "fresh_pool", count: 1, medianAcquireMs: 120 }),
+      ]),
+    );
+
+    const b05Result = evaluateRecording("B05", {
+      ...session([
+        { ...turn("trace-a", "fresh_pool", "tab-a"), acquisitionKind: "fresh_pool", conversationIntent: "new" },
+        { ...turn("trace-b", "fresh_pool", "tab-b"), acquisitionKind: "fresh_pool", conversationIntent: "new" },
+      ]),
+      samples: [{ runningTabs: 0 }, { runningTabs: 2, preloadedTabs: 1 }],
+    }, [
+      invocation("concurrent-1", 1000, 5000),
+      { ...invocation("concurrent-2", 1000, 5000), threadId: otherThread },
+    ], [
+      { threadId, traceId: "trace-a", capturedAt: 2000 },
+      { threadId: otherThread, traceId: "trace-b", capturedAt: 2100 },
+    ]);
+    expect(b05Result.valid).toBe(true);
+    expect(b05Result.freshPool).toMatchObject({ hits: 2, coldFallbacks: 0, hitRate: 1 });
+    expect((b05Result.resourceSummary as Record<string, unknown>).preloadedTabs).toMatchObject({ max: 1 });
+
+    const b03FreshSeed = evaluateRecording("B03", session([
+      { ...turn("trace-seed", "fresh_pool", "tab-a"), acquisitionKind: "fresh_pool", conversationIntent: "new" },
+      { ...turn("trace-reuse", "retained", "tab-a"), acquisitionKind: "retained", conversationIntent: "resume" },
+    ]), [
+      invocation("seed", 1000, 5000),
+      invocation("retained-1", 10000, 15000),
+    ], [
+      { threadId, traceId: "trace-seed", capturedAt: 2000 },
+      { threadId, traceId: "trace-reuse", capturedAt: 11000 },
+    ]);
+    expect(b03FreshSeed.valid).toBe(true);
+    expect(b03FreshSeed.freshPool).toMatchObject({ hits: 1, coldFallbacks: 0, eligibleNewTurns: 1, hitRate: 1 });
   });
 });

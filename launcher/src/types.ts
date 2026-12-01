@@ -133,7 +133,9 @@ export interface PerformanceTurnRecord {
   tabId?: string;
   client?: "codex" | "assistant" | "raw" | "other";
   status?: "completed" | "failed" | "aborted";
-  allocation?: "cold" | "retained" | "preloaded" | "local" | "unknown";
+  allocation?: "cold" | "fresh_pool" | "retained" | "preloaded" | "local" | "unknown";
+  acquisitionKind?: "cold" | "fresh_pool" | "retained";
+  conversationIntent?: "new" | "resume" | "unknown";
   attempt?: number;
   reusedCdp?: boolean;
   timings: Record<string, number | undefined>;

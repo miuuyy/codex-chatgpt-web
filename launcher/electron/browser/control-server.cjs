@@ -127,6 +127,9 @@ class BrowserControlServer {
     return {
       recordingId,
       startedAt: performance.now(),
+      ...(typeof body.conversationIntent === "string"
+        ? { conversationIntent: body.conversationIntent }
+        : {}),
       identity: {
         traceId: body.traceId,
         providerId: body.provider || "m365",
@@ -142,7 +145,14 @@ class BrowserControlServer {
     entry.identity.tabId = lease.tabId;
     entry.identity.profileId = tab?.profileId || entry.identity.profileId;
     entry.identity.providerId = tab?.provider || entry.identity.providerId;
-    entry.allocation = lease.reused ? "retained" : "cold";
+    const candidateKind = lease.reused
+      ? "retained"
+      : (lease.acquisitionKind || tab?.acquisitionKind);
+    const acquisitionKind = ["cold", "fresh_pool", "retained"].includes(candidateKind)
+      ? candidateKind
+      : "cold";
+    entry.allocation = acquisitionKind;
+    entry.acquisitionKind = acquisitionKind;
     entry.acquisitionTimings = lease.performanceTimings;
     entry.acquireMs = performance.now() - entry.startedAt;
     this.performanceTurns.set(this.performanceTurnKey(body), entry);
@@ -165,6 +175,8 @@ class BrowserControlServer {
         timestamp: Date.now(),
         status,
         allocation: entry.allocation || "unknown",
+        ...(entry.acquisitionKind ? { acquisitionKind: entry.acquisitionKind } : {}),
+        ...(entry.conversationIntent ? { conversationIntent: entry.conversationIntent } : {}),
         timings: {
           ...(metadata.timings && typeof metadata.timings === "object" ? metadata.timings : {}),
           ...(entry.acquisitionTimings || {}),

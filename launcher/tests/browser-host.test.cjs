@@ -845,6 +845,7 @@ test("a replacement helper takes over only after the previous owner exited", asy
     surfaceId: tab.surfaceId,
     tabId: tab.id,
     reused: false,
+    acquisitionKind: "cold",
     connectorBound: false,
   });
   assert.equal(tab.helperPid, process.pid);
@@ -1404,6 +1405,7 @@ test("a later provider round reuses only its exact connector-bound conversation"
     surfaceId: "surface-reused",
     tabId: "tab-reused",
     reused: true,
+    acquisitionKind: "retained",
     connectorBound: true,
   });
   assert.equal(tab.traceId, "trace_next");
@@ -1457,6 +1459,7 @@ test("a retained conversation is not reused for a different connector identity",
     surfaceId: "surface-fresh",
     tabId: "fresh",
     reused: false,
+    acquisitionKind: "cold",
     connectorBound: false,
   });
   assert.equal(retained.status, "ready");
@@ -1498,6 +1501,7 @@ test("a connector conversation is not reused until its connector was bound", asy
       surfaceId: "surface-fresh",
       tabId: "fresh",
       reused: false,
+      acquisitionKind: "cold",
       connectorBound: false,
     },
   );

@@ -80,6 +80,7 @@ import type {
 import {
   acquireWebTurnSurface,
   releaseWebTurnSurface,
+  type AcquiredWebTurnSurface,
   type WebRuntimeLifecycleOps,
 } from "./runtime-lifecycle";
 
@@ -254,19 +255,41 @@ export class WebTurnEngine {
         const initialUrl = this.definition.browser.resolveInitialUrl?.({
           modelId: parsed.modelId,
         });
-        const acquired = await acquireWebTurnSurface({
-          definition: this.definition,
-          localBrowser: this.localBrowser,
-          turnTraceId,
-          conversationKey,
-          conversationIntent: hasPriorAssistantReply
-            ? "resume"
-            : !forceNewConversation && failoverAttempt === 0 ? "new" : "unknown",
-          ...(initialUrl ? { initialUrl } : {}),
-          ...(currentProfileId ? { profileId: currentProfileId } : {}),
-          abortSignal: turnRegistration.signal,
-          ops: this.lifecycleOps,
-        });
+        const acquireStartedAt = new Date();
+        let acquired: AcquiredWebTurnSurface;
+        try {
+          acquired = await acquireWebTurnSurface({
+            definition: this.definition,
+            localBrowser: this.localBrowser,
+            turnTraceId,
+            conversationKey,
+            conversationIntent: hasPriorAssistantReply
+              ? "resume"
+              : !forceNewConversation && failoverAttempt === 0 ? "new" : "unknown",
+            ...(initialUrl ? { initialUrl } : {}),
+            ...(currentProfileId ? { profileId: currentProfileId } : {}),
+            abortSignal: turnRegistration.signal,
+            ops: this.lifecycleOps,
+          });
+        } catch (acquireErr) {
+          if (this.traceRecorder.isEnabled()) {
+            this.traceRecorder.recordEarlyTermination({
+              providerId: this.definition.id,
+              assistantName: this.definition.assistantName,
+              modelId: parsed.modelId,
+              threadId,
+              turnTraceId,
+              conversationKey,
+              isNewConversation: !hasPriorAssistantReply || forceNewConversation,
+              usedCustomCompilePrompt: Boolean(this.definition.compilePrompt),
+              parsed,
+              status: turnRegistration.signal.aborted ? "aborted" : "failed",
+              capturedAt: acquireStartedAt,
+              error: acquireErr,
+            });
+          }
+          throw acquireErr;
+        }
 
         const baseStateResolution = this.definition.conversation.resolveState
           ? this.definition.conversation.resolveState({
@@ -445,6 +468,7 @@ export class WebTurnEngine {
         conversationKey,
         existingConversationId,
         launcherReused: acquired.launcherReused,
+        ...(acquired.acquisitionKind ? { acquisitionKind: acquired.acquisitionKind } : {}),
         isNewConversation,
         usedCustomCompilePrompt: Boolean(this.definition.compilePrompt),
         parsed,

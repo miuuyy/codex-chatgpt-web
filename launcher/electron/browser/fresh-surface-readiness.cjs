@@ -103,10 +103,34 @@ async function inspectFreshTextSurface(provider, contents, identity) {
   }
 }
 
-async function verifyFreshTextSurface(provider, contents, identity, { signal, timeoutMs = 3000 } = {}) {
+function sleepWithSignal(milliseconds, signal) {
+  if (!Number.isFinite(milliseconds) || milliseconds <= 0) return Promise.resolve();
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise(resolve => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.("abort", onAbort);
+      resolve();
+    }, milliseconds);
+    timer.unref?.();
+    signal?.addEventListener?.("abort", onAbort, { once: true });
+  });
+}
+
+async function verifyFreshTextSurface(
+  provider,
+  contents,
+  identity,
+  { signal, timeoutMs = 3000, pollTimeoutMs = 0, pollIntervalMs = 250 } = {},
+) {
   if (signal?.aborted) return false;
-  const deadline = AbortSignal.timeout(timeoutMs);
+  const budgetMs = Math.max(timeoutMs, Number.isFinite(pollTimeoutMs) && pollTimeoutMs > 0 ? pollTimeoutMs : 0);
+  const deadline = AbortSignal.timeout(budgetMs);
   const lifetime = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const startedAt = Date.now();
   let onAbort;
   const aborted = new Promise(resolve => {
     onAbort = () => resolve(false);
@@ -114,10 +138,21 @@ async function verifyFreshTextSurface(provider, contents, identity, { signal, ti
     if (lifetime.aborted) onAbort();
   });
   try {
-    return await Promise.race([
-      inspectFreshTextSurface(provider, contents, identity),
-      aborted,
-    ]);
+    while (!lifetime.aborted) {
+      const ready = await Promise.race([
+        inspectFreshTextSurface(provider, contents, identity),
+        aborted,
+      ]);
+      if (ready) return true;
+      if (!(pollTimeoutMs > 0) || lifetime.aborted || !contents || contents.isDestroyed()
+        || !matchesFreshTextTarget(identity?.providerId, identity?.bootstrapTarget, contents.getURL())) {
+        return false;
+      }
+      const remaining = budgetMs - (Date.now() - startedAt);
+      if (remaining <= 0) return false;
+      await sleepWithSignal(Math.min(pollIntervalMs, remaining), lifetime);
+    }
+    return false;
   } catch {
     return false;
   } finally {

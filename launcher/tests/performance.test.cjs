@@ -382,3 +382,85 @@ test("BrowserControlServer chỉ ghi timing của lease được bắt đầu tr
   assert.notEqual(turn.timings.acquireMs, 999999);
   assert.ok(turn.timings.totalMs >= turn.timings.acquireMs);
 });
+
+test("PerformanceStore, BrowserControlServer và collector ghi nhận acquisitionKind fresh_pool và preloadedTabs", async t => {
+  const { store } = await createStore(t);
+  const collector = new PerformanceResourceCollector({
+    app: { getAppMetrics: () => [] },
+    getBrowserHost: () => ({
+      turnTabs: new Map([["running-1", { status: "running" }]]),
+      turnTabManager: {
+        freshSurfacePool: { count: () => 2 },
+      },
+    }),
+    maxTabs: 10,
+  });
+  assert.equal(collector.collect().preloadedTabs, 2);
+
+  const host = {
+    browserInteractionMode: () => "automatic",
+    providerRegistry: { has: () => true, defaultId: () => "chatgpt", get: () => null },
+    turnTabs: new Map([["tab-fresh", { provider: "chatgpt", profileId: "default", acquisitionKind: "fresh_pool" }]]),
+    beginTurn: async () => ({
+      surfaceId: "launcher_surface_id_0123456789AB",
+      tabId: "tab-fresh",
+      reused: false,
+      acquisitionKind: "fresh_pool",
+      connectorBound: false,
+      performanceTimings: { tabAllocationMs: 8 },
+    }),
+    endTurn: async () => ({ cancelledByUser: false }),
+  };
+  const server = await new BrowserControlServer({
+    logger: { info() {}, warn() {}, error() {} },
+    getBrowserHost: () => host,
+    getPreferences: () => ({}),
+    performanceStore: store,
+  }).start();
+  t.after(() => server.close());
+  const { endpoint, token } = server.descriptor();
+  const post = (route, payload) => fetch(`${endpoint}/v1/turn/${route}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify(payload),
+  }).then(async res => ({ status: res.status, body: await res.json() }));
+
+  const { recordingId } = await store.start("fresh-pool-test");
+  const start = await post("start", {
+    traceId: "fresh-turn-1",
+    helperPid: process.pid,
+    provider: "chatgpt",
+    conversationIntent: "new",
+  });
+  assert.equal(start.status, 200);
+  assert.equal(start.body.acquisitionKind, "fresh_pool");
+  assert.equal(start.body.performanceRecordingId, recordingId);
+
+  const end = await post("end", {
+    traceId: "fresh-turn-1",
+    helperPid: process.pid,
+    provider: "chatgpt",
+    status: "completed",
+    performance: { timings: { totalMs: 1200 } },
+  });
+  assert.equal(end.status, 200);
+
+  // Sanitize reject giá trị lạ và giữ nguyên giá trị hợp lệ
+  store.recordTurn(recordingId, {
+    traceId: "invalid-kind-turn",
+    providerId: "chatgpt",
+    allocation: "fresh_pool",
+    acquisitionKind: "bogus",
+    conversationIntent: "bogus",
+    status: "completed",
+    timings: {},
+  });
+
+  const { selected } = await store.snapshot();
+  assert.equal(selected.turns[0].allocation, "fresh_pool");
+  assert.equal(selected.turns[0].acquisitionKind, "fresh_pool");
+  assert.equal(selected.turns[0].conversationIntent, "new");
+  assert.equal(selected.turns[1].allocation, "fresh_pool");
+  assert.equal(selected.turns[1].acquisitionKind, undefined);
+  assert.equal(selected.turns[1].conversationIntent, undefined);
+});

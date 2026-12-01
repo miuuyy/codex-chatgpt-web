@@ -5,6 +5,8 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **142** | Background prewarm (`CODEX_WEB_GPT_FRESH_POOL=1`) tự hủy ngay sau `loadURL` do `verifyFreshTextSurface` chỉ probe 1 lần trước khi ChatGPT SPA hydrate | `launcher`, `performance`, `chatgpt` | ⏳ Chờ User Test & Confirm | [142-fresh-surface-prewarm-spa-hydration-poll.md](./142-fresh-surface-prewarm-spa-hydration-poll.md) |
+| **141** | Thiếu Turn Trace khi turn bị hủy hoặc lỗi ngay trong pha `acquireWebTurnSurface` (`B06` unattributed turn) | `web`, `diagnostics`, `benchmark` | ⏳ Chờ User Test & Confirm | [141-record-turn-trace-on-acquire-abort.md](./141-record-turn-trace-on-acquire-abort.md) |
 | **140** | Gỡ khuyến khích `<commentary>` khỏi prompt và chặn viết báo cáo từng phần chung với tool call (`rp_5260be79`) | `web`, `prompt`, `protocol` | ⏳ Chờ User Test & Confirm | [140-stop-encouraging-commentary-and-reject-report-mixed-tool-turn.md](./140-stop-encouraging-commentary-and-reject-report-mixed-tool-turn.md) |
 | **139** | Vá 4 lỗi CI blocker trước khi merge vào `main` (`buttonLocator.count`, ngưỡng Turn 2+, `cross-spawn`) | `chatgpt`, `web`, `launcher`, `ci/cd` | ⏳ Chờ User Test & Confirm | [139-pre-merge-ci-blockers-clipboard-count-prompt-limit-cross-spawn.md](./139-pre-merge-ci-blockers-clipboard-count-prompt-limit-cross-spawn.md) |
 | **138** | Cho phép cấu hình giới hạn lưu trữ Diagnostics Log (`diagnostics-settings.json`) & gom nhóm `Monitoring` (`Usage`, `Performance`, `Diagnostics`) | `web`, `diagnostics`, `launcher`, `electron` | ⏳ Chờ User Test & Confirm | [138-diagnostics-settings-and-turn-logs-menu.md](./138-diagnostics-settings-and-turn-logs-menu.md) |

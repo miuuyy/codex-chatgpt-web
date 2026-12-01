@@ -1007,9 +1007,20 @@ class TurnTabManager {
         identity,
         documentGeneration: surface.documentGeneration,
       });
+      if (published) {
+        this.host.logger?.info?.("browser.fresh_prewarm_ready", {
+          providerId: identity.providerId,
+          profileId: identity.profileId,
+        });
+      }
       return published;
-    } catch {
+    } catch (error) {
       surface?.dispose();
+      this.host.logger?.warn?.("browser.fresh_prewarm_failed", {
+        providerId: identity.providerId,
+        profileId: identity.profileId,
+        message: error instanceof Error ? error.message : String(error),
+      });
       return false;
     } finally {
       this.freshSurfacePool.finish(token);
@@ -1196,6 +1207,7 @@ class TurnTabManager {
           surfaceId: existing.surfaceId,
           tabId: existing.id,
           reused,
+          acquisitionKind: reused ? "retained" : (existing.acquisitionKind || "cold"),
           ...(this.host.performanceStore?.recordingId
             ? { performanceTimings: { sameKeyWaitMs, slotWaitMs } }
             : {}),
@@ -1397,13 +1409,19 @@ class TurnTabManager {
     if (reveal) this.host.show();
     else this.host.syncViewVisibility();
     this.host.publishState?.(this.host.snapshot());
-    this.host.logger.info("browser.tab_created", { tabId: tab.id, traceId, tabCount: this.turnTabs.size });
+    this.host.logger.info("browser.tab_created", {
+      tabId: tab.id,
+      traceId,
+      tabCount: this.turnTabs.size,
+      acquisitionKind: tab.acquisitionKind || "cold",
+    });
     this.host.writeDescriptor();
     const targetId = this._readTargetId(tab);
     return {
       surfaceId: tab.surfaceId,
       tabId: tab.id,
       reused: false,
+      acquisitionKind: tab.acquisitionKind || "cold",
       ...(this.host.performanceStore?.recordingId ? {
         performanceTimings: {
           sameKeyWaitMs,

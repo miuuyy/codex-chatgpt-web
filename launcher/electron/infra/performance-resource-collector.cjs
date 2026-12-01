@@ -89,6 +89,7 @@ class PerformanceResourceCollector {
       }
       if (tab.status === "preloaded") preloadedTabs += 1;
     }
+    preloadedTabs += host.turnTabManager?.freshSurfacePool?.count?.() ?? 0;
 
     let pendingKeyWaiters = 0;
     let pendingSlotWaiters = 0;

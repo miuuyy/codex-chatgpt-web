@@ -6,6 +6,7 @@ import {
   connectLauncherBrowserHost,
   notifyLauncherTurn,
   readLauncherBrowserHostDescriptor,
+  type LauncherAcquisitionKind,
   type LauncherBrowserConnection,
   type LauncherBrowserHostDescriptor,
   type LauncherTurnActivity,
@@ -73,6 +74,7 @@ export interface LauncherBrowserTurnSession {
   surfaceId: string | undefined;
   conversationId: string | undefined;
   reused: boolean;
+  acquisitionKind?: LauncherAcquisitionKind;
   connectorBound: boolean;
 }
 
@@ -123,6 +125,7 @@ export async function startLauncherBrowserTurn(
       surfaceId,
       conversationId: lease.conversationId,
       reused: lease.reused === true,
+      acquisitionKind: lease.acquisitionKind ?? (lease.reused === true ? "retained" : "cold"),
       connectorBound: lease.connectorBound === true,
     };
   } catch (error) {
