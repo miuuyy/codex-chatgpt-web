@@ -1,1 +1,0 @@
-"Đọc mục 16 trong docs/phase-5-new-conversation-first.md và tiếp tục triển khai các mục TODO còn lại trên nhánh feature/performance-metrics."
