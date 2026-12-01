@@ -38,7 +38,7 @@ test("launcher state persists onboarding, language, and autostart atomically", (
       selectedProvider: "m365",
     });
     store.update({
-      language: "zh-CN",
+      language: "en",
       onboardingComplete: true,
       keepRunningOnClose: false,
       browserSmokePassed: true,
@@ -47,7 +47,7 @@ test("launcher state persists onboarding, language, and autostart atomically", (
     });
     assert.deepEqual(createStateStore(file).read(), {
       version: 1,
-      language: "zh-CN",
+      language: "en",
       onboardingComplete: true,
       githubOpened: false,
       xOpened: false,
@@ -95,7 +95,7 @@ test("every supported launcher language survives a state update and reload", () 
       assert.equal(createStateStore(file).read().language, language);
       assert.equal(createStateStore(file).read().onboardingComplete, true);
     }
-    for (const language of ["__proto__", "constructor", "unknown", [], {}]) {
+    for (const language of ["zh-CN", "ja", "ko", "zh-TW", "__proto__", "constructor", "unknown", [], {}]) {
       fs.writeFileSync(file, JSON.stringify({ version: 1, language, onboardingComplete: true }));
       const state = createStateStore(file).read();
       assert.equal(state.language, null);
@@ -112,7 +112,7 @@ test("persisted sidebar corruption is repaired without changing the rest of laun
   try {
     fs.writeFileSync(file, JSON.stringify({
       version: 1,
-      language: "zh-CN",
+      language: "en",
       onboardingComplete: "yes",
       autoStart: "yes",
       experimentalFreshConversationPerTurn: "true",
@@ -126,7 +126,7 @@ test("persisted sidebar corruption is repaired without changing the rest of laun
     }));
     assert.deepEqual(createStateStore(file).read(), {
       version: 1,
-      language: "zh-CN",
+      language: "en",
       onboardingComplete: false,
       githubOpened: false,
       xOpened: false,

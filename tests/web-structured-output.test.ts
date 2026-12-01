@@ -73,6 +73,8 @@ describe("Web Adapter Structured Output (json_schema) & Ephemeral Utility Tab", 
     expect(compiled.finalPrompt).toContain('"title"');
     expect(compiled.finalPrompt).toContain('"description"');
     expect(compiled.finalPrompt).toContain("Fix bug auto-close tab in Electron launcher");
+    expect(compiled.finalPrompt).toContain("BẮT BUỘC đặt toàn bộ JSON bên trong DUY NHẤT 1 code block ```json ... ```");
+    expect(compiled.finalPrompt).not.toContain("hoặc xuất JSON thuần hợp lệ");
     expect(compiled.finalPrompt).not.toContain("<webResponse>");
     expect(compiled.finalPrompt).not.toContain("<tool_call>");
     expect(compiled.finalPrompt).not.toContain("apply_patch");
@@ -160,6 +162,18 @@ describe("Web Adapter Structured Output (json_schema) & Ephemeral Utility Tab", 
         rationale: "Pattern _[*] and literal C:\\\\a_b",
       });
     }
+
+    const turndownHardBreakAndSpaceEntity = parseAndValidateJsonSchemaResponse(
+      '{\\\n&#x20; "title": "Phản hồi lời chào",\\\n&#x20; "description": "Người dùng gửi lời chào xin chào"\\\n}',
+      format,
+    );
+    expect(turndownHardBreakAndSpaceEntity.kind).toBe("final_answer");
+    if (turndownHardBreakAndSpaceEntity.kind === "final_answer") {
+      expect(JSON.parse(turndownHardBreakAndSpaceEntity.content)).toEqual({
+        title: "Phản hồi lời chào",
+        description: "Người dùng gửi lời chào xin chào",
+      });
+    }
   });
 
   test("Phase 2: parseAndValidateJsonSchemaResponse từ chối YAML, thiếu trường hoặc thừa field ngoài schema", () => {
@@ -205,6 +219,7 @@ describe("Web Adapter Structured Output (json_schema) & Ephemeral Utility Tab", 
       outputFormat: format,
     });
     expect(retryPrompt).toContain('JSON Schema "task_title"');
+    expect(retryPrompt).toContain("KHÔNG xuất JSON trần bên ngoài code block");
     expect(retryPrompt).toContain("KHÔNG viết YAML");
     expect(retryPrompt).not.toContain("<custom_tool_call");
   });

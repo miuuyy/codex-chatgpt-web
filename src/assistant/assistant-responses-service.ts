@@ -9,7 +9,6 @@ import {
   isStructuredJsonOutputTurn,
   isToolResultError,
 } from "../adapters/web/prompt/compiler";
-import { parseAndValidateJsonSchemaResponse } from "../adapters/web/protocol/json-schema-response";
 import type { StrictWebToolCall } from "../adapters/web/protocol/strict-response-parser";
 import { validateWebProtocolResponse } from "../adapters/web/protocol/validate-response";
 import {
@@ -38,6 +37,7 @@ import {
   buildAssistantFormatRetryPrompt,
   buildAssistantRepeatedFailedToolPrompt,
 } from "./assistant-prompt-templates";
+import { responseParseDiagnostics } from "../adapters/web/diagnostics";
 import { AssistantResponseParser } from "./assistant-response-parser";
 import { AssistantStreamGate } from "./assistant-stream-gate";
 import { assistantToolCatalogRenderer } from "./assistant-tool-catalog-renderer";
@@ -117,7 +117,9 @@ export class AssistantResponsesService {
       filePath: join(getConfigDir(), "assistant-thread-bindings.json"),
     }),
     private readonly promptCompiler: AssistantPromptCompiler = new AssistantPromptCompiler(),
-    private readonly responseParser: AssistantResponseParser = new AssistantResponseParser(),
+    private readonly responseParser: AssistantResponseParser = new AssistantResponseParser(
+      responseParseDiagnostics,
+    ),
     private readonly failoverCoordinator: ProfileFailoverCoordinator = ProfileFailoverCoordinator.getInstance(),
   ) {}
 
@@ -619,9 +621,18 @@ export class AssistantResponsesService {
         attemptOutputs.push(turnResult.rawResponse);
 
         if (structuredFormat) {
-          const jsonRes = parseAndValidateJsonSchemaResponse(
+          const jsonRes = responseParseDiagnostics.parseJsonSchema(
             turnResult.rawResponse,
             structuredFormat,
+            {
+              providerId: effectiveProviderId,
+              traceId: requestId,
+              conversationId: activeConversationId,
+              attempt: formatRetryCount + 1,
+              source: "assistant",
+              extractedResponse: turnResult.rawResponse,
+              normalizedResponse: turnResult.rawResponse,
+            },
           );
           if (jsonRes.kind === "protocol_error") {
             if (formatRetryCount < MAX_FORMAT_RETRIES) {
@@ -643,7 +654,13 @@ export class AssistantResponsesService {
           break;
         }
 
-        const parsedResp = this.responseParser.parse(turnResult.rawResponse);
+        const parsedResp = this.responseParser.parse(turnResult.rawResponse, {
+          providerId: effectiveProviderId,
+          traceId: requestId,
+          conversationId: activeConversationId,
+          attempt: formatRetryCount + 1,
+          source: "assistant",
+        });
         if (parsedResp.kind === "tool_calls") {
           const describeCalls = parsedResp.calls.filter((call) =>
             WebToolRegistry.isInternalDescribeTool(call.name),
@@ -659,6 +676,18 @@ export class AssistantResponsesService {
             parsed.context.tools || [],
           );
           if (validated.kind === "protocol_error") {
+            responseParseDiagnostics.record(
+              {
+                providerId: effectiveProviderId,
+                traceId: requestId,
+                conversationId: activeConversationId,
+                attempt: formatRetryCount + 1,
+                source: "assistant",
+                extractedResponse: turnResult.rawResponse,
+                normalizedResponse: turnResult.rawResponse,
+              },
+              validated,
+            );
             if (!streamGate?.hasStreamedText() && formatRetryCount < MAX_FORMAT_RETRIES) {
               formatRetryCount += 1;
               const failedName = parsedResp.calls[0]?.name;

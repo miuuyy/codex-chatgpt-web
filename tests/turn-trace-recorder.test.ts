@@ -165,4 +165,81 @@ describe("TurnTraceRecorder", () => {
     expect(saved.cookedPromptsByAttempt[1].isRetry).toBe(true);
     expect(saved.cookedPromptsByAttempt[1].parsedProtocolResult.kind).toBe("final_answer");
   });
+
+  test("TurnTraceRecorder ghi meta.acquisitionKind khi truyền từ lifecycle", () => {
+    const traceRoot = makeTempDir();
+    const recorder = new TurnTraceRecorder({ enabled: true, outputDir: traceRoot });
+    const parsed = parseRequest({
+      model: "chatgpt/gpt-6.2",
+      metadata: { thread_id: "thread_acq_kind", turn_id: "turn_acq_001" },
+      input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "OK" }] }],
+    });
+    const session = recorder.beginTurn({
+      providerId: "chatgpt",
+      assistantName: "ChatGPT",
+      modelId: "chatgpt/gpt-6.2",
+      threadId: "thread_acq_kind",
+      turnId: "turn_acq_001",
+      turnTraceId: "trace-acq-1",
+      launcherReused: false,
+      acquisitionKind: "fresh_pool",
+      isNewConversation: true,
+      usedCustomCompilePrompt: false,
+      parsed,
+      normalized: {
+        collaborationMode: "default",
+        activeCodingTools: [],
+        priorHistory: [],
+        trailingToolResults: [],
+        developerInstructions: [],
+        environmentContexts: [],
+        images: [],
+        latestUserPrompt: "OK",
+      } as unknown as Parameters<TurnTraceRecorder["beginTurn"]>[0]["normalized"],
+    });
+    expect(session).not.toBeNull();
+    session!.finalize("completed");
+
+    const sessionDir = join(traceRoot, "thread_acq_kind");
+    const files = readdirSync(sessionDir);
+    const saved = JSON.parse(readFileSync(join(sessionDir, files[0]), "utf-8"));
+    expect(saved.meta.acquisitionKind).toBe("fresh_pool");
+    expect(saved.meta.launcherReused).toBe(false);
+  });
+
+  test("TurnTraceRecorder.recordEarlyTermination ghi trace aborted với capturedAt gốc khi abort lúc acquire", () => {
+    const traceRoot = makeTempDir();
+    const recorder = new TurnTraceRecorder({ enabled: true, outputDir: traceRoot });
+    const parsed = parseRequest({
+      model: "chatgpt/gpt-6.2",
+      metadata: { thread_id: "thread_acquire_abort" },
+      input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "OK" }] }],
+    });
+    const acquireStartedAt = new Date("2026-12-01T10:00:00.000Z");
+
+    recorder.recordEarlyTermination({
+      providerId: "chatgpt",
+      assistantName: "ChatGPT",
+      modelId: "chatgpt/gpt-6.2",
+      threadId: "thread_acquire_abort",
+      turnTraceId: "trace-abort-1",
+      isNewConversation: true,
+      usedCustomCompilePrompt: false,
+      parsed,
+      status: "aborted",
+      capturedAt: acquireStartedAt,
+      error: new DOMException("Aborted", "AbortError"),
+    });
+
+    const sessionDir = join(traceRoot, "thread_acquire_abort");
+    const files = readdirSync(sessionDir);
+    expect(files.length).toBe(1);
+    expect(files[0]).toContain("ACQUIRE_ABORTED");
+    const saved = JSON.parse(readFileSync(join(sessionDir, files[0]), "utf-8"));
+    expect(saved.meta.turnTraceId).toBe("trace-abort-1");
+    expect(saved.meta.threadId).toBe("thread_acquire_abort");
+    expect(saved.meta.capturedAt).toBe(acquireStartedAt.toISOString());
+    expect(saved.meta.finalStatus).toBe("aborted");
+    expect(saved.meta.error).toBe("Aborted");
+  });
 });

@@ -35,6 +35,7 @@ export interface TurnTraceRecord {
     existingConversationId?: string;
     activeConversationId?: string;
     launcherReused: boolean;
+    acquisitionKind?: "cold" | "fresh_pool" | "retained";
     isNewConversation: boolean;
     usedCustomCompilePrompt: boolean;
     finalStatus: string;
@@ -88,11 +89,27 @@ export interface BeginTurnTraceInput {
   conversationKey?: string;
   existingConversationId?: string;
   launcherReused: boolean;
+  acquisitionKind?: "cold" | "fresh_pool" | "retained";
   isNewConversation: boolean;
   usedCustomCompilePrompt: boolean;
   parsed: CodexParsedRequest;
   normalized: NormalizedCodexRequest;
   compileResult?: PromptCompileResult;
+}
+
+export interface EarlyTurnTraceInput {
+  providerId: string;
+  assistantName: string;
+  modelId: string;
+  threadId?: string;
+  turnTraceId: string;
+  conversationKey?: string;
+  isNewConversation: boolean;
+  usedCustomCompilePrompt: boolean;
+  parsed: CodexParsedRequest;
+  status: "aborted" | "failed";
+  capturedAt?: Date;
+  error?: unknown;
 }
 
 const DEFAULT_BASE64_OMIT_THRESHOLD = 512;
@@ -291,6 +308,7 @@ export class TurnTraceRecorder {
           ...(input.conversationKey ? { conversationKey: input.conversationKey } : {}),
           ...(input.existingConversationId ? { existingConversationId: input.existingConversationId } : {}),
           launcherReused: input.launcherReused,
+          ...(input.acquisitionKind ? { acquisitionKind: input.acquisitionKind } : {}),
           isNewConversation: input.isNewConversation,
           usedCustomCompilePrompt: input.usedCustomCompilePrompt,
           finalStatus: "started",
@@ -341,6 +359,78 @@ export class TurnTraceRecorder {
         `[turn-trace] Failed to initialize turn trace: ${error instanceof Error ? error.message : String(error)}`,
       );
       return null;
+    }
+  }
+
+  /**
+   * Ghi Turn Trace tối giản khi turn bị hủy hoặc lỗi ngay trong pha acquire surface,
+   * giúp benchmark/diagnostics luôn đối chiếu được threadId với turnTraceId.
+   */
+  recordEarlyTermination(input: EarlyTurnTraceInput): void {
+    if (!this.isEnabled()) return;
+
+    const rootDir = this.resolveOutputDir();
+    const sessionKey = input.threadId || input.conversationKey || "no-thread";
+    const sessionFolder = sanitizePathSegment(sessionKey, "no-thread");
+    const sessionDir = join(rootDir, sessionFolder);
+
+    try {
+      mkdirSync(sessionDir, { recursive: true });
+      const seq = this.nextSequence(sessionDir);
+      const paddedSeq = String(seq).padStart(3, "0");
+      const capturedAt = input.capturedAt ?? new Date();
+      const scenarioSlug = input.status === "aborted" ? "ACQUIRE_ABORTED" : "ACQUIRE_FAILED";
+      const turnSlug = sanitizePathSegment(input.turnTraceId.slice(0, 12), "trace");
+      const fileName = `turn-${paddedSeq}_${formatFileTimestamp(capturedAt)}_${scenarioSlug}_${turnSlug}.json`;
+      const filePath = join(sessionDir, fileName);
+
+      const rawSource = input.parsed._rawBody !== undefined ? input.parsed._rawBody : input.parsed;
+      const record: TurnTraceRecord = {
+        meta: {
+          sequence: seq,
+          capturedAt: capturedAt.toISOString(),
+          providerId: input.providerId,
+          assistantName: input.assistantName,
+          modelId: input.modelId,
+          ...(input.threadId ? { threadId: input.threadId } : {}),
+          turnTraceId: input.turnTraceId,
+          ...(input.conversationKey ? { conversationKey: input.conversationKey } : {}),
+          launcherReused: false,
+          isNewConversation: input.isNewConversation,
+          usedCustomCompilePrompt: input.usedCustomCompilePrompt,
+          finalStatus: input.status,
+          durationMs: Math.max(0, Date.now() - capturedAt.getTime()),
+          ...(input.error !== undefined
+            ? { error: input.error instanceof Error ? input.error.message : String(input.error) }
+            : {}),
+        },
+        normalizedSummary: {
+          collaborationMode: "default",
+          scenario: scenarioSlug,
+          toolsCount: 0,
+          activeCodingTools: [],
+          priorHistoryCount: 0,
+          trailingToolResultsCount: 0,
+          trailingToolResults: [],
+          developerInstructionsCount: 0,
+          hasEnvironmentContext: false,
+          imagesCount: 0,
+        },
+        rawCodexRequest: redactLargeTracePayloads(rawSource),
+        cookedPromptsByAttempt: [],
+      };
+
+      if (!this.announcedRootDir) {
+        this.announcedRootDir = true;
+        console.log(`[turn-trace] Capturing turns into: ${rootDir}`);
+      }
+      console.log(`[turn-trace] Turn #${paddedSeq} (${scenarioSlug}) -> ${filePath}`);
+
+      this.writeTraceFile(filePath, record);
+    } catch (error) {
+      console.warn(
+        `[turn-trace] Failed to record early turn trace: ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
   }
 

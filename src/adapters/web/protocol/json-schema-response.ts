@@ -25,9 +25,14 @@ function unwrapCandidateText(rawResponse: string): string {
 
 const TURNDOWN_MARKDOWN_ESCAPE_RE =
   /(?<!\\)((?:\\\\)*)\\([_*[\]()#~+\-.!<>`])/g;
+const TURNDOWN_HARD_BREAK_RE = /(?<!\\)((?:\\\\)*)\\(?=\r?\n)/g;
+const TURNDOWN_SPACE_ENTITY_RE = /&#x20;|&#32;|&nbsp;|\u00A0/gi;
 
 function unescapeTurndownMarkdown(text: string): string {
-  return text.replace(TURNDOWN_MARKDOWN_ESCAPE_RE, "$1$2");
+  return text
+    .replace(TURNDOWN_HARD_BREAK_RE, "$1")
+    .replace(TURNDOWN_SPACE_ENTITY_RE, " ")
+    .replace(TURNDOWN_MARKDOWN_ESCAPE_RE, "$1$2");
 }
 
 function tryParseJson(text: string): { ok: true; value: unknown } | { ok: false } {

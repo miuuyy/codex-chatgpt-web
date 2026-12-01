@@ -479,7 +479,10 @@ export function bridgeToResponsesSSE(
               break;
             }
             case "thinking_delta": {
-              if (options?.hideThinkingSummary) { hiddenThinkingText += event.thinking; break; }
+              if (options?.hideThinkingSummary && !event.forceVisibleSummary) {
+                hiddenThinkingText += event.thinking;
+                break;
+              }
               if (currentMsg) closeCurrentMessage();
               if (currentRawReasoning) closeCurrentRawReasoning();
               flushHiddenRawReasoning();
@@ -884,6 +887,7 @@ export function buildResponseJSON(
   let currentText = "";
   let currentTextPhase: CodexMessagePhase | undefined;
   let currentSummaryReasoning = "";
+  let currentSummaryReasoningForceVisible = false;
   let currentRawReasoning = "";
   // Opaque signed-reasoning round-trip (batch): see bridgeToResponsesSSE counterpart.
   let batchSignature: string | undefined;
@@ -914,18 +918,24 @@ export function buildResponseJSON(
     const envelope: ReasoningEnvelope = {};
     if (batchSignature) envelope.sig = batchSignature;
     if (batchRedacted.length > 0) envelope.red = batchRedacted;
-    const hidden = options?.hideThinkingSummary === true;
+    const hidden =
+      options?.hideThinkingSummary === true && !currentSummaryReasoningForceVisible;
     if (hidden && currentSummaryReasoning && (envelope.sig || envelope.red)) envelope.txt = currentSummaryReasoning;
     const encrypted = envelope.sig || envelope.red || envelope.txt ? encodeReasoningEnvelope(envelope) : undefined;
     batchSignature = undefined;
     batchRedacted = [];
-    if (hidden && !encrypted) { currentSummaryReasoning = ""; return; }
+    if (hidden && !encrypted) {
+      currentSummaryReasoning = "";
+      currentSummaryReasoningForceVisible = false;
+      return;
+    }
     output.push({
       type: "reasoning", id: `rs_${uuid()}`,
       summary: !hidden && currentSummaryReasoning ? [{ type: "summary_text", text: currentSummaryReasoning }] : [],
       ...(encrypted ? { encrypted_content: encrypted } : {}),
     });
     currentSummaryReasoning = "";
+    currentSummaryReasoningForceVisible = false;
   };
   const flushRawReasoning = () => {
     if (!currentRawReasoning) return;
@@ -1002,6 +1012,9 @@ export function buildResponseJSON(
         if (currentText) flushText();
         if (currentRawReasoning) flushRawReasoning();
         if (currentToolCallId) flushToolCall();
+        if (e.forceVisibleSummary === true) {
+          currentSummaryReasoningForceVisible = true;
+        }
         currentSummaryReasoning += e.thinking;
         break;
       case "thinking_signature":

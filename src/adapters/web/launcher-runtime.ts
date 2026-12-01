@@ -6,11 +6,13 @@ import {
   connectLauncherBrowserHost,
   notifyLauncherTurn,
   readLauncherBrowserHostDescriptor,
+  type LauncherAcquisitionKind,
   type LauncherBrowserConnection,
   type LauncherBrowserHostDescriptor,
   type LauncherTurnActivity,
 } from "../../launcher-browser-host";
 import { processRunning } from "../../process";
+import { PerformanceTurnContext } from "./execution/performance-turn-context";
 
 /**
  * Resolves the shared Launcher browser-host descriptor without embedding
@@ -72,6 +74,7 @@ export interface LauncherBrowserTurnSession {
   surfaceId: string | undefined;
   conversationId: string | undefined;
   reused: boolean;
+  acquisitionKind?: LauncherAcquisitionKind;
   connectorBound: boolean;
 }
 
@@ -91,12 +94,14 @@ export async function startLauncherBrowserTurn(
   const descriptor = readDescriptor(options.descriptorPath);
   if (!checkProcessRunning(descriptor.pid)) return null;
 
+  const acquisitionStartedAt = performance.now();
   const lease = await notifyTurn(
     options.descriptorPath,
     options.activity,
     undefined,
     options.signal,
   );
+  const connectionStartedAt = performance.now();
   try {
     const surfaceId = options.resolveSurfaceId
       ? options.resolveSurfaceId(descriptor, lease.surfaceId)
@@ -109,11 +114,18 @@ export async function startLauncherBrowserTurn(
       lease.targetId,
     );
 
+    if (lease.performanceRecordingId) {
+      const metrics = PerformanceTurnContext.attach(connection.page, acquisitionStartedAt);
+      metrics.addDuration("cdpConnectionMs", performance.now() - connectionStartedAt);
+      metrics.setReusedCdp(connection.reusedCdp);
+    }
+
     return {
       connection,
       surfaceId,
       conversationId: lease.conversationId,
       reused: lease.reused === true,
+      acquisitionKind: lease.acquisitionKind ?? (lease.reused === true ? "retained" : "cold"),
       connectorBound: lease.connectorBound === true,
     };
   } catch (error) {
@@ -130,6 +142,11 @@ export async function startLauncherBrowserTurn(
         retain: false,
         connectorBound: false,
         conversationId: lease.conversationId,
+        ...(lease.performanceRecordingId ? {
+          performance: {
+            timings: { cdpConnectionMs: performance.now() - connectionStartedAt },
+          },
+        } : {}),
       },
       undefined,
       undefined,

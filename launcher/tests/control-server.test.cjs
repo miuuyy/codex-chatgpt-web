@@ -353,6 +353,163 @@ test("browser control server rejects malformed retained-conversation contracts",
     assert.equal((await post({ conversationKey: "ABC" })).status, 400);
     assert.equal((await post({ requireRetainedConversation: true })).status, 400);
     assert.equal((await post({ connectorIdentity: "Codex Native2" })).status, 400);
+    assert.equal((await post({ conversationIntent: "invalid" })).status, 400);
+    assert.equal((await post({ conversationIntent: true })).status, 400);
+    assert.equal((await post({
+      conversationKey: "a".repeat(64),
+      conversationIntent: "new",
+      requireRetainedConversation: true,
+    })).status, 400);
+  } finally {
+    await server.close();
+  }
+});
+
+test("browser control server forwards explicit conversation intent without changing legacy requests", async () => {
+  const calls = [];
+  const server = await new BrowserControlServer({
+    logger: { info() {}, warn() {} },
+    getBrowserHost: () => ({
+      provider: "m365",
+      beginTurn: (...args) => {
+        calls.push(args);
+        return {
+          surfaceId: "launcher_surface_id_0123456789AB",
+          tabId: "tab-1",
+          reused: false,
+          connectorBound: false,
+        };
+      },
+    }),
+    getPreferences: () => ({}),
+  }).start();
+  const descriptor = server.descriptor();
+  const post = (body, path = "/v1/turn/start") => fetch(`${descriptor.endpoint}${path}`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${descriptor.token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      traceId: "abcdef123456",
+      helperPid: process.pid,
+      conversationKey: "a".repeat(64),
+      ...body,
+    }),
+  });
+  try {
+    for (const intent of ["new", "resume", "unknown"]) {
+      const response = await post({ conversationIntent: intent });
+      assert.equal(response.status, 200);
+      await response.json();
+      assert.deepEqual(calls.at(-1).slice(8), [null, null, intent]);
+    }
+    const legacy = await post({});
+    assert.equal(legacy.status, 200);
+    await legacy.json();
+    assert.equal(calls.at(-1).length, 7);
+    assert.equal((await post({ conversationIntent: "new" }, "/v1/turn/heartbeat")).status, 400);
+    assert.equal(calls.length, 4);
+  } finally {
+    await server.close();
+  }
+});
+
+test("browser control server /v1/turn/release scopes release by provider, profileId, connectorIdentity and conversationId", async () => {
+  const key = "c".repeat(64);
+  const removed = [];
+  const host = {
+    provider: "chatgpt",
+    providerRegistry: { has: id => id === "chatgpt" || id === "gemini" },
+    turnTabs: new Map([
+      ["tab-chatgpt-default", {
+        id: "tab-chatgpt-default",
+        traceId: "trace-1",
+        status: "ready",
+        conversationKey: key,
+        provider: "chatgpt",
+        profileId: "default",
+        connectorIdentity: "chatgpt-web",
+        conversationId: "conv-1",
+      }],
+      ["tab-chatgpt-p2", {
+        id: "tab-chatgpt-p2",
+        traceId: "trace-2",
+        status: "ready",
+        conversationKey: key,
+        provider: "chatgpt",
+        profileId: "p2",
+        connectorIdentity: "chatgpt-web",
+        conversationId: null,
+      }],
+      ["tab-gemini-default", {
+        id: "tab-gemini-default",
+        traceId: "trace-3",
+        status: "ready",
+        conversationKey: key,
+        provider: "gemini",
+        profileId: "default",
+        connectorIdentity: "gemini:assistant",
+        conversationId: "conv-g1",
+      }],
+      ["tab-running", {
+        id: "tab-running",
+        traceId: "trace-4",
+        status: "running",
+        conversationKey: key,
+        provider: "chatgpt",
+        profileId: "default",
+        connectorIdentity: "chatgpt-web",
+        conversationId: "conv-running",
+      }],
+    ]),
+    removeTurnTab(tab) {
+      this.turnTabs.delete(tab.id);
+      removed.push(tab.id);
+    },
+    logger: { info() {} },
+  };
+  const server = await new BrowserControlServer({
+    logger: { info() {}, warn() {} },
+    getBrowserHost: () => host,
+    getPreferences: () => ({}),
+  }).start();
+  const descriptor = server.descriptor();
+  const release = (payload) => fetch(`${descriptor.endpoint}/v1/turn/release`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${descriptor.token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  try {
+    assert.equal((await release({ conversationKey: key, provider: "unknown" })).status, 400);
+    assert.equal((await release({ conversationKey: key, profileId: "../bad" })).status, 400);
+    assert.equal((await release({ conversationKey: key, requirePersistedConversationId: "yes" })).status, 400);
+
+    const res1 = await release({
+      conversationKey: key,
+      provider: "chatgpt",
+      profileId: "p2",
+      requirePersistedConversationId: true,
+    });
+    assert.equal(res1.status, 200);
+    assert.deepEqual(await res1.json(), { ok: true, released: 0 });
+
+    const res2 = await release({
+      conversationKey: key,
+      provider: "chatgpt",
+      profileId: "default",
+      connectorIdentity: "chatgpt-web",
+      requirePersistedConversationId: true,
+    });
+    assert.equal(res2.status, 200);
+    assert.deepEqual(await res2.json(), { ok: true, released: 1 });
+    assert.deepEqual(removed, ["tab-chatgpt-default"]);
+    assert.equal(host.turnTabs.has("tab-chatgpt-p2"), true);
+    assert.equal(host.turnTabs.has("tab-gemini-default"), true);
+    assert.equal(host.turnTabs.has("tab-running"), true);
   } finally {
     await server.close();
   }

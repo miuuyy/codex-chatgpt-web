@@ -26,6 +26,115 @@ async function runCli(args: string[], env: Record<string, string | undefined>) {
   return { exitCode, stdout, stderr };
 }
 
+test("performance CLI điều khiển recording qua authenticated loopback và hỗ trợ --home", async () => {
+  const root = mkdtempSync(join(tmpdir(), "codex-web-performance-cli-"));
+  const appHome = join(root, "app");
+  const runtime = join(appHome, "runtime");
+  const token = "t".repeat(43);
+  const session = {
+    id: "test-performance-session",
+    name: "B04-throttled",
+    startedAt: 1,
+    endedAt: null as number | null,
+    interrupted: false,
+    sampleCount: 2,
+    turnCount: 1,
+    tabEventCount: 3,
+  };
+  let active = false;
+  let created = false;
+  const requests: { method: string; path: string; body: unknown }[] = [];
+  const server = createServer(async (request, response) => {
+    response.setHeader("content-type", "application/json");
+    if (request.headers.authorization !== `Bearer ${token}`) {
+      response.statusCode = 401;
+      response.end(JSON.stringify({ error: "unauthorized" }));
+      return;
+    }
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : null;
+    requests.push({ method: request.method ?? "", path: request.url ?? "", body });
+    if (request.url === "/v1/performance/start" && request.method === "POST") {
+      active = true;
+      created = true;
+    } else if (request.url === "/v1/performance/stop" && request.method === "POST") {
+      active = false;
+      session.endedAt = 2;
+    }
+    response.end(JSON.stringify({
+      recordingId: active ? session.id : null,
+      storageError: false,
+      sampleIntervalMs: 2000,
+      activeSession: active ? session : null,
+      ...(request.url === "/v1/performance/sessions"
+        ? { sessions: created ? [session] : [] }
+        : {}),
+      ...(request.url === `/v1/performance/sessions/${session.id}`
+        ? { session: { ...session, samples: [], turns: [{ status: "completed" }], tabEvents: [] } }
+        : { session: created ? session : null }),
+    }));
+  });
+  try {
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing test server address");
+    mkdirSync(runtime, { recursive: true });
+    writeFileSync(join(runtime, "launcher-browser.json"), JSON.stringify({
+      version: 3,
+      kind: "codex-web-gpt-launcher",
+      profile: "production",
+      pid: process.pid,
+      endpoint: "http://127.0.0.1:48111",
+      control: { endpoint: `http://127.0.0.1:${address.port}`, token },
+      helper: { executable: process.execPath, script: resolve(import.meta.dir, "../src/cli.ts") },
+      partition: "persist:codex-web-gpt-chatgpt",
+      idleUrl: LAUNCHER_BROWSER_IDLE_URL,
+      surfaceId: "a".repeat(32),
+      surfaceTargets: { ["a".repeat(32)]: "native-owned-target" },
+      createdAt: new Date().toISOString(),
+    }), { mode: 0o600 });
+    const env = {
+      ...process.env,
+      CODEX_HOME: join(root, "codex"),
+      CODEX_CHATGPT_WEB_HOME: join(root, "unused-home"),
+    };
+    const cli = (...args: string[]) => runCli(["--home", appHome, "performance", ...args], env);
+    const initial = await cli("status", "--json");
+    expect(initial.exitCode).toBe(0);
+    expect(JSON.parse(initial.stdout).recordingId).toBeNull();
+    const start = await cli("start", "--name", session.name, "--json");
+    expect(start.exitCode).toBe(0);
+    expect(JSON.parse(start.stdout).recordingId).toBe(session.id);
+    expect(requests.at(-1)).toEqual({
+      method: "POST", path: "/v1/performance/start", body: { name: session.name },
+    });
+    const list = await cli("list", "--json");
+    expect(list.exitCode).toBe(0);
+    expect(JSON.parse(list.stdout).sessions[0].id).toBe(session.id);
+    const detail = await cli("get", "--session", session.name, "--json");
+    expect(detail.exitCode).toBe(0);
+    expect(JSON.parse(detail.stdout).session.turns).toEqual([{ status: "completed" }]);
+    const stop = await cli("stop", "--json");
+    expect(stop.exitCode).toBe(0);
+    expect(JSON.parse(stop.stdout).recordingId).toBeNull();
+    const beforeInvalid = requests.length;
+    const invalid = await cli("get", "--json");
+    expect(invalid.exitCode).toBe(1);
+    expect(invalid.stderr).toContain("requires --session");
+    expect(requests.length).toBe(beforeInvalid);
+    const missing = await cli("get", "--session", "missing");
+    expect(missing.exitCode).toBe(1);
+    expect(missing.stderr).toContain("Performance session not found");
+    expect([initial, start, list, detail, stop, invalid, missing]
+      .every(result => !`${result.stdout}${result.stderr}`.includes(token))).toBeTrue();
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("production setup rejects the removed connector-name option before configuration", async () => {
   const root = mkdtempSync(join(tmpdir(), "codex-chatgpt-web-fixed-connector-"));
   try {

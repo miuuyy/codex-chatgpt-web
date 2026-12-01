@@ -60,6 +60,16 @@ export function emitWebProtocolResponse(
     return;
   }
 
+  // Commentary (preamble) trước tool call được phát thành reasoning summary (`thinking_delta`)
+  // để Codex hiển thị tiến độ khi đang xử lý và tự động collapse khi ra final answer.
+  if (result.commentary) {
+    emit({
+      type: "thinking_delta",
+      thinking: result.commentary,
+      forceVisibleSummary: true,
+    });
+  }
+
   for (const rawCall of result.calls) {
     const mapped = WebToolBridge.mapToolCall(rawCall, clientTools);
     const callId = rawCall.id || createCallId();

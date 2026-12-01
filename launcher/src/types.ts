@@ -2,7 +2,190 @@ import languages from "../electron/languages.json";
 
 export type Language = keyof typeof languages;
 export type LauncherProfile = "production" | "development";
-export type Surface = "browser" | "setup" | "models" | "settings" | "personalization" | "skills" | "usage";
+export type Surface = "browser" | "setup" | "models" | "settings" | "personalization" | "skills" | "usage" | "performance" | "response-parser";
+
+export type DiagnosticsEventCategory = "parse" | "browser" | "quota" | "loop_guard" | "bridge";
+export type DiagnosticsSeverity = "info" | "warn" | "error";
+export type ResponseParseSource = "dom" | "clipboard" | "web" | "assistant" | "unknown";
+export type ResponseParseResultKind =
+  | "final_answer"
+  | "tool_calls"
+  | "protocol_error"
+  | "runtime_error"
+  | "warning";
+
+export interface ResponseParseListFilters {
+  providerId?: string;
+  category?: string;
+  resultKind?: string;
+  errorCode?: string;
+  onlyRetries?: boolean;
+  sinceMs?: number;
+  query?: string;
+}
+
+export interface ResponseParseLogSummary {
+  total: number;
+  errors: number;
+  runtimeErrors: number;
+  warnings: number;
+  toolCalls: number;
+  finalAnswers: number;
+  last24hErrors: number;
+  providers: string[];
+  categories: string[];
+  errorCodes: string[];
+}
+
+export interface ResponseParseLogListItem {
+  id: string;
+  timestamp: string;
+  providerId: string;
+  category?: DiagnosticsEventCategory;
+  severity?: DiagnosticsSeverity;
+  traceId?: string;
+  traceFilePath?: string;
+  conversationId?: string;
+  attempt?: number;
+  source: ResponseParseSource;
+  resultKind: ResponseParseResultKind;
+  errorCode?: string;
+  errorMessage?: string;
+  rawLength: number;
+  preview: string;
+  parserDurationMs?: number;
+  truncated?: boolean;
+  hasRawPayload: boolean;
+}
+
+export interface ResponseParseLogDetailRecord extends Omit<ResponseParseLogListItem, "hasRawPayload"> {
+  rawResponse?: string;
+  extractedResponse?: string;
+  normalizedResponse?: string;
+  stack?: string;
+}
+
+export interface ResponseParseTurnTraceAttempt {
+  attempt?: number;
+  isRetry: boolean;
+  rawWebResponse?: string;
+  sanitizedWebResponse?: string;
+  parsedProtocolResult?: unknown;
+  durationMs?: number;
+  error?: string;
+}
+
+export interface DiagnosticsLogSettings {
+  version: 1;
+  enabled: boolean;
+  maxFileMb: number;
+  retentionDays: number;
+  maxRecordKb: number;
+  updatedAt: string | null;
+}
+
+export interface DiagnosticsLogSettingsPatch {
+  enabled?: boolean;
+  maxFileMb?: number;
+  retentionDays?: number;
+  maxRecordKb?: number;
+}
+
+export interface ResponseParseListSnapshot {
+  records: ResponseParseLogListItem[];
+  summary: ResponseParseLogSummary;
+  filePath: string;
+  storageError: boolean;
+  settings: DiagnosticsLogSettings;
+  currentDiskBytes: number;
+}
+
+export interface ResponseParseDetailPayload {
+  record: ResponseParseLogDetailRecord;
+  turnTraceAvailable: boolean;
+  turnTracePath: string | null;
+  turnTraceAttempt: ResponseParseTurnTraceAttempt | null;
+}
+
+export interface PerformanceResourceSample {
+  timestamp: number;
+  cpuPercent?: number;
+  workingSetKb?: number;
+  rendererWorkingSetKb?: number;
+  processCount?: number;
+  rendererCount?: number;
+  runningTabs?: number;
+  retainedTabs?: number;
+  warmTabs?: number;
+  preloadedTabs?: number;
+  primaryViews?: number;
+  pendingKeyWaiters?: number;
+  pendingSlotWaiters?: number;
+  maxTabs?: number;
+}
+
+export interface PerformanceTurnRecord {
+  timestamp: number;
+  traceId: string;
+  providerId: string;
+  profileId?: string;
+  modelId?: string;
+  tabId?: string;
+  client?: "codex" | "assistant" | "raw" | "other";
+  status?: "completed" | "failed" | "aborted";
+  allocation?: "cold" | "fresh_pool" | "retained" | "preloaded" | "local" | "unknown";
+  acquisitionKind?: "cold" | "fresh_pool" | "retained";
+  conversationIntent?: "new" | "resume" | "unknown";
+  attempt?: number;
+  reusedCdp?: boolean;
+  timings: Record<string, number | undefined>;
+}
+
+export interface PerformanceTabEvent {
+  timestamp: number;
+  event: string;
+  traceId?: string;
+  providerId?: string;
+  profileId?: string;
+  tabId?: string;
+  warm?: boolean;
+  timings: Record<string, number | undefined>;
+}
+
+export interface PerformanceDroppedRecords {
+  samples: number;
+  turns: number;
+  tabEvents: number;
+}
+
+export interface PerformanceSessionIdentity {
+  id: string;
+  name: string;
+  startedAt: number;
+  endedAt: number | null;
+  interrupted: boolean;
+  dropped: PerformanceDroppedRecords;
+}
+
+export interface PerformanceSessionSummary extends PerformanceSessionIdentity {
+  sampleCount: number;
+  turnCount: number;
+  tabEventCount: number;
+}
+
+export interface PerformanceSession extends PerformanceSessionIdentity {
+  samples: PerformanceResourceSample[];
+  turns: PerformanceTurnRecord[];
+  tabEvents: PerformanceTabEvent[];
+}
+
+export interface PerformanceSnapshot {
+  recordingId: string | null;
+  storageError: boolean;
+  sampleIntervalMs: number;
+  sessions: PerformanceSessionSummary[];
+  selected: PerformanceSession | null;
+}
 
 export type UsageRange = "today" | "7d" | "30d" | "all";
 export type TokenSourceKind = "ai-studio-dom" | "tiktoken";
@@ -547,6 +730,14 @@ export interface LauncherApi {
   pickSkillDirectory(): Promise<{ cancelled: boolean; path: string | null }>;
   openSkillDirectory(targetPath: string): Promise<{ ok: boolean; path: string }>;
   getUsage(range?: UsageRange): Promise<UsageStatePayload>;
+  getPerformance(sessionId?: string): Promise<PerformanceSnapshot>;
+  startPerformanceRecording(name?: string): Promise<PerformanceSnapshot>;
+  stopPerformanceRecording(): Promise<PerformanceSnapshot>;
+  listResponseParseLogs(filters?: ResponseParseListFilters): Promise<ResponseParseListSnapshot>;
+  getResponseParseDetail(recordId: string): Promise<ResponseParseDetailPayload | null>;
+  clearResponseParseLogs(): Promise<ResponseParseListSnapshot>;
+  saveResponseParseSettings(patch: DiagnosticsLogSettingsPatch): Promise<ResponseParseListSnapshot>;
+  openResponseParseTurnTrace(recordId: string): Promise<{ ok: boolean; path: string }>;
   saveUsageSettings(settings: UsageSettings, range?: UsageRange): Promise<UsageStatePayload>;
   clearUsageHistory(range?: UsageRange): Promise<UsageStatePayload>;
   getModels(): Promise<ManagedModelsSnapshot>;

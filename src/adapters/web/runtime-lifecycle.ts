@@ -1,6 +1,9 @@
 import type { Page } from "playwright-core";
 import type { CodexParsedRequest } from "../../types";
-import type { LauncherBrowserConnection } from "../../launcher-browser-host";
+import type {
+  LauncherAcquisitionKind,
+  LauncherBrowserConnection,
+} from "../../launcher-browser-host";
 import {
   closeLauncherBrowserTurn,
   endLauncherBrowserTurn,
@@ -9,6 +12,7 @@ import {
   startLauncherBrowserTurn,
 } from "./launcher-runtime";
 import type { LocalBrowserRuntime } from "./local-browser-runtime";
+import { PerformanceTurnContext } from "./execution/performance-turn-context";
 import type {
   WebProviderDefinition,
   WebTurnFinalStatus,
@@ -31,12 +35,14 @@ const defaultLifecycleOps: WebRuntimeLifecycleOps = {
 };
 
 export interface AcquiredWebTurnSurface {
+  performanceContext?: PerformanceTurnContext;
   descriptorPath?: string;
   launcherConnection: LauncherBrowserConnection | null;
   page: Page | null;
   surfaceId?: string;
   leaseConversationId?: string;
   launcherReused: boolean;
+  acquisitionKind?: LauncherAcquisitionKind;
   leaseStarted: boolean;
   heartbeat?: () => Promise<void>;
 }
@@ -48,6 +54,7 @@ export async function acquireWebTurnSurface(options: {
   conversationKey?: string;
   connectorIdentity?: string;
   omitConnectorIdentity?: boolean;
+  conversationIntent?: "new" | "resume" | "unknown";
   initialUrl?: string;
   profileId?: string;
   abortSignal?: AbortSignal;
@@ -89,6 +96,7 @@ export async function acquireWebTurnSurface(options: {
   let surfaceId: string | undefined;
   let leaseConversationId: string | undefined;
   let launcherReused = false;
+  let acquisitionKind: LauncherAcquisitionKind | undefined;
   let leaseStarted = false;
   let launcherError: Error | null = null;
 
@@ -114,6 +122,9 @@ export async function acquireWebTurnSurface(options: {
             : {}),
           provider: definition.browser.launcherProviderId,
           requireRetainedConversation: false,
+          ...(options.conversationIntent
+            ? { conversationIntent: options.conversationIntent }
+            : {}),
           ...(initialUrl ? { initialUrl } : {}),
           ...(profileId ? { profileId } : {}),
         },
@@ -125,6 +136,7 @@ export async function acquireWebTurnSurface(options: {
         surfaceId = session.surfaceId;
         leaseConversationId = session.conversationId;
         launcherReused = session.reused;
+        acquisitionKind = session.acquisitionKind;
         launcherConnection = session.connection;
         page = session.connection.page;
       }
@@ -161,11 +173,15 @@ export async function acquireWebTurnSurface(options: {
 
   return {
     descriptorPath: descriptorPath ?? undefined,
+    ...(page && leaseStarted
+      ? { performanceContext: PerformanceTurnContext.get(page) }
+      : {}),
     launcherConnection,
     page,
     surfaceId,
     leaseConversationId,
     launcherReused,
+    ...(acquisitionKind ? { acquisitionKind } : {}),
     leaseStarted,
     heartbeat:
       descriptorPath && leaseStarted
@@ -226,6 +242,8 @@ export async function releaseWebTurnSurface(options: {
   if (!manageInEngine) return;
 
   if (acquired.descriptorPath && acquired.leaseStarted) {
+    const metrics = acquired.performanceContext;
+    metrics?.setModel(parsed?.modelId);
     const binding = options.retainOverride === false
       ? {
           connectorBound: false,
@@ -260,6 +278,7 @@ export async function releaseWebTurnSurface(options: {
         helperPid: process.pid,
         provider: definition.browser.launcherProviderId,
         status: finalStatus,
+        ...(metrics ? { performance: metrics.snapshot() } : {}),
         retain: binding.retain ?? true,
         connectorBound: binding.connectorBound,
         ...(binding.conversationId
@@ -287,5 +306,8 @@ export async function releaseWebTurnSurface(options: {
 
   if (definition.policies?.closeLauncherConnectionOnEnd ?? true) {
     await ops.closeTurn(acquired.launcherConnection);
+  }
+  if (acquired.page) {
+    PerformanceTurnContext.detach(acquired.page, acquired.performanceContext);
   }
 }

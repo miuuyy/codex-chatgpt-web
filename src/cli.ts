@@ -18,6 +18,7 @@ import {
   uninstallCodexIntegration,
 } from "./codex-integration";
 import { formatDoctorReport, runDoctor } from "./doctor";
+import { PerformanceClient } from "./performance-client";
 import { startServer } from "./server";
 import { assertServiceIdle, cancelActiveTurns, getServiceStatus, installService, interruptActiveTurn, restartService, startService, stopService, uninstallService } from "./service";
 import { preflightSetup, setup, type SetupOptions } from "./setup";
@@ -33,6 +34,11 @@ Usage:
   codex-chatgpt-web route <status|connect|disconnect>
   codex-chatgpt-web subagents <status|compatibility-v1|native>
   codex-chatgpt-web browser check
+  codex-chatgpt-web performance start [--name NAME] [--json]
+  codex-chatgpt-web performance stop [--json]
+  codex-chatgpt-web performance status [--json]
+  codex-chatgpt-web performance list [--json]
+  codex-chatgpt-web performance get --session ID_OR_NAME [--json]
   codex-chatgpt-web serve
   codex-chatgpt-web service <status|install|start|restart|stop|cancel-turns>
   codex-chatgpt-web uninstall --yes
@@ -245,6 +251,80 @@ async function subagentsCommand(args: string[]): Promise<void> {
   }, null, 2)}\n`);
 }
 
+async function performanceCommand(args: string[]): Promise<void> {
+  const action = args.shift() ?? "status";
+  const json = takeFlag(args, "--json");
+  const client = new PerformanceClient();
+  const printJson = (value: unknown) => stdout.write(`${JSON.stringify(value, null, 2)}\n`);
+
+  if (action === "start" || action === "stop") {
+    const name = action === "start" ? takeOption(args, "--name") : undefined;
+    assertNoArgs(args);
+    const result = action === "start" ? await client.start(name) : await client.stop();
+    if (json) {
+      printJson(result);
+    } else if (action === "start") {
+      stdout.write(`Recording active: ${result.activeSession?.name ?? result.recordingId}\n`);
+      stdout.write(`Session ID: ${result.recordingId}\n`);
+    } else {
+      stdout.write("Recording stopped; no active recording.\n");
+      if (result.session) {
+        stdout.write(`Session: ${result.session.name} (${result.session.id})\n`);
+        stdout.write(`Samples: ${result.session.sampleCount}, turns: ${result.session.turnCount}, tab events: ${result.session.tabEventCount}\n`);
+      }
+    }
+    if (result.storageError) {
+      process.stderr.write("Warning: performance history storage error; check recording status.\n");
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  if (action === "status") {
+    assertNoArgs(args);
+    const result = await client.status();
+    if (json) {
+      printJson(result);
+    } else {
+      stdout.write(result.recordingId ? "Recording: active\n" : "Recording: inactive\n");
+      if (result.activeSession) {
+        stdout.write(`Session: ${result.activeSession.name} (${result.activeSession.id})\n`);
+        stdout.write(`Samples: ${result.activeSession.sampleCount}, turns: ${result.activeSession.turnCount}, tab events: ${result.activeSession.tabEventCount}\n`);
+      }
+      stdout.write(`Storage: ${result.storageError ? "error" : "ok"}\n`);
+    }
+    return;
+  }
+
+  if (action === "list") {
+    assertNoArgs(args);
+    const result = await client.list();
+    if (json) {
+      printJson(result);
+    } else if (result.sessions.length === 0) {
+      stdout.write("No performance recordings.\n");
+    } else {
+      for (const session of result.sessions) {
+        const state = session.id === result.recordingId
+          ? "active"
+          : session.interrupted ? "interrupted" : "stopped";
+        stdout.write(`${session.id}\t${state}\t${session.name}\t${session.turnCount} turns\t${session.sampleCount} samples\n`);
+      }
+    }
+    return;
+  }
+
+  if (action === "get") {
+    const selector = takeOption(args, "--session");
+    assertNoArgs(args);
+    if (!selector) throw new Error("performance get requires --session ID_OR_NAME");
+    printJson(await client.get(selector));
+    return;
+  }
+
+  throw new Error("Performance command must be: start, stop, status, list, or get");
+}
+
 async function serviceCommand(args: string[]): Promise<void> {
   const action = args.shift() ?? "status";
   assertNoArgs(args);
@@ -333,6 +413,7 @@ async function main(): Promise<void> {
   else if (command === "doctor" || command === "status") await doctorCommand(args);
   else if (command === "route") await routeCommand(args);
   else if (command === "subagents") await subagentsCommand(args);
+  else if (command === "performance") await performanceCommand(args);
   else if (command === "browser") {
     const action = args.shift();
     if (action === "extract-chrome-session") {

@@ -65,6 +65,7 @@ export interface LauncherBrowserConnection {
   context: BrowserContext;
   page: Page;
   release?: () => Promise<void>;
+  reusedCdp?: boolean;
 }
 
 function assertLoopbackEndpoint(value: unknown, label: string): string {
@@ -457,6 +458,7 @@ export async function connectLauncherBrowserHost(
         context,
         page,
         release: lease.release,
+        reusedCdp: lease.reusedConnection,
       };
     } catch (error) {
       if (lease.reusedConnection && allowStaleRetry && !abortSignal?.aborted && Date.now() < deadline) {
@@ -522,6 +524,8 @@ export async function inspectLauncherBrowserHost(
 
 export const LAUNCHER_SESSION_INSPECTION_TIMEOUT_MS = 30_000;
 
+export type LauncherAcquisitionKind = "cold" | "fresh_pool" | "retained";
+
 export type LauncherTurnActivity =
   | {
       phase: "start";
@@ -531,6 +535,7 @@ export type LauncherTurnActivity =
       connectorIdentity?: string;
       provider?: string;
       requireRetainedConversation?: boolean;
+      conversationIntent?: "new" | "resume" | "unknown";
       initialUrl?: string;
       profileId?: string;
     }
@@ -551,6 +556,11 @@ export type LauncherTurnActivity =
       connectorBound?: boolean;
       conversationId?: string;
       provider?: string;
+      performance?: {
+        modelId?: string;
+        reusedCdp?: boolean;
+        timings: Record<string, number>;
+      };
     };
 
 // Startup must exceed the launcher's bootstrap + retry budget (20s + 0.5s + 30s). This is not a model-turn budget.
@@ -572,10 +582,12 @@ export async function notifyLauncherTurn(
   surfaceId?: string;
   targetId?: string;
   reused?: boolean;
+  acquisitionKind?: LauncherAcquisitionKind;
   connectorBound?: boolean;
   conversationId?: string;
   cancelledByUser?: boolean;
   authenticationRequired?: boolean;
+  performanceRecordingId?: string;
 }> {
   const descriptor = readLauncherBrowserHostDescriptor(descriptorPath);
   const controller = new AbortController();
@@ -613,6 +625,12 @@ export async function notifyLauncherTurn(
       if (typeof body.reused !== "boolean") {
         throw new Error("Launcher browser control channel returned an invalid reuse state");
       }
+      if (body.acquisitionKind !== undefined
+        && body.acquisitionKind !== "cold"
+        && body.acquisitionKind !== "fresh_pool"
+        && body.acquisitionKind !== "retained") {
+        throw new Error("Launcher browser control channel returned an invalid acquisition kind");
+      }
       if (typeof body.connectorBound !== "boolean") {
         throw new Error("Launcher browser control channel returned an invalid connector state");
       }
@@ -625,7 +643,11 @@ export async function notifyLauncherTurn(
         surfaceId: body.surfaceId,
         ...(typeof body.targetId === "string" && body.targetId.trim() ? { targetId: body.targetId.trim() } : {}),
         reused: body.reused,
+        ...(body.acquisitionKind ? { acquisitionKind: body.acquisitionKind as LauncherAcquisitionKind } : {}),
         connectorBound: body.connectorBound,
+        ...(typeof body.performanceRecordingId === "string"
+          ? { performanceRecordingId: body.performanceRecordingId }
+          : {}),
         ...(typeof body.conversationId === "string" ? { conversationId: body.conversationId } : {}),
       };
     }
@@ -653,14 +675,35 @@ export async function notifyLauncherTurn(
   }
 }
 
+export interface ReleaseRetainedConversationOptions {
+  timeoutMs?: number;
+  provider?: string;
+  profileId?: string;
+  connectorIdentity?: string;
+  requirePersistedConversationId?: boolean;
+}
+
 export async function releaseLauncherRetainedConversation(
   descriptorPath: string,
   conversationKey: string,
-  timeoutMs = LAUNCHER_TURN_END_TIMEOUT_MS,
+  timeoutMsOrOptions: number | ReleaseRetainedConversationOptions = LAUNCHER_TURN_END_TIMEOUT_MS,
 ): Promise<number> {
   if (!/^[a-f0-9]{64}$/.test(conversationKey)) {
     throw new Error("Launcher retained conversation key is invalid");
   }
+  const options = typeof timeoutMsOrOptions === "number"
+    ? { timeoutMs: timeoutMsOrOptions }
+    : timeoutMsOrOptions;
+  const timeoutMs = options.timeoutMs ?? LAUNCHER_TURN_END_TIMEOUT_MS;
+  const payload: Record<string, unknown> = {
+    conversationKey,
+    ...(options.provider !== undefined ? { provider: options.provider } : {}),
+    ...(options.profileId !== undefined ? { profileId: options.profileId } : {}),
+    ...(options.connectorIdentity !== undefined ? { connectorIdentity: options.connectorIdentity } : {}),
+    ...(options.requirePersistedConversationId !== undefined
+      ? { requirePersistedConversationId: options.requirePersistedConversationId }
+      : {}),
+  };
   const descriptor = readLauncherBrowserHostDescriptor(descriptorPath);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -671,7 +714,7 @@ export async function releaseLauncherRetainedConversation(
         authorization: `Bearer ${descriptor.control.token}`,
         "content-type": "application/json",
       },
-      body: JSON.stringify({ conversationKey }),
+      body: JSON.stringify(payload),
       signal: controller.signal,
     });
     const body = await response.json().catch(() => ({})) as Record<string, unknown>;

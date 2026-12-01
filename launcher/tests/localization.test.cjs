@@ -49,86 +49,37 @@ if (localizedReadmeSources.length > 0) {
   });
 }
 
-
-for (const language of Object.keys(languages).filter(language => language !== "en")) test(`${language} runtime localization preserves literal connector names and endpoints`, () => {
-  const { copyFor, localizeRuntimeMessage } = loadI18nModule();
-  const copy = copyFor(language);
-  const connectorNames = [
-    "Codex Native2",
-    "Native $&",
-    "Native $'",
-    "Native $`",
-    "Native $1",
-    'Native "quoted"',
-    "Native \\path",
-    "Native \u2028X",
-    "Native \u2029X",
-  ];
-
-  for (const connectorName of connectorNames) {
-    const message = `ChatGPT connector ${JSON.stringify(connectorName)} is available`;
-    assert.equal(
-      localizeRuntimeMessage(copy, message, "connector", language),
-      copy.doctorConnectorAvailable.replace("{name}", () => connectorName),
-    );
-  }
-
-  assert.equal(
-    localizeRuntimeMessage(copy, "Responses proxy is healthy on 127.0.0.1:17841", "proxy", language),
-    copy.doctorProxyHealthy.replace("{endpoint}", () => "127.0.0.1:17841"),
-  );
-});
-
-test("runtime message localization preserves other languages and unknown backend messages", () => {
+test("runtime message localization preserves English backend messages and literal connector names", () => {
   const { copyFor, localizeRuntimeMessage } = loadI18nModule();
   const connectorNames = ["Codex Native2", "Native $&", "Native $'", "Native $`", 'Native "quoted"', "Native \\path"];
 
-  for (const language of ["en"]) {
-    for (const connectorName of connectorNames) {
-      const connector = `ChatGPT connector ${JSON.stringify(connectorName)} is available`;
-      assert.equal(localizeRuntimeMessage(copyFor(language), connector, "connector", language), connector);
-    }
-    assert.equal(
-      localizeRuntimeMessage(copyFor(language), "Checking ChatGPT connector", undefined, language),
-      "Checking ChatGPT connector",
-    );
+  for (const connectorName of connectorNames) {
+    const connector = `ChatGPT connector ${JSON.stringify(connectorName)} is available`;
+    assert.equal(localizeRuntimeMessage(copyFor("en"), connector, "connector", "en"), connector);
   }
   assert.equal(
-    localizeRuntimeMessage(copyFor("ja"), "Tunnel runtime is not ready", "tunnel-runtime", "ja"),
-    "Tunnel runtime is not ready",
-  );
-  assert.equal(
-    localizeRuntimeMessage(copyFor("ja"), "Unexpected connector diagnostic", "connector", "ja"),
-    "Unexpected connector diagnostic",
-  );
-  assert.equal(
-    localizeRuntimeMessage(copyFor("ja"), 'ChatGPT connector "unterminated is available', "connector", "ja"),
-    'ChatGPT connector "unterminated is available',
-  );
-  assert.equal(
-    localizeRuntimeMessage(copyFor("ja"), 'ChatGPT connector "Codex Native2" is available', "wrong-id", "ja"),
-    'ChatGPT connector "Codex Native2" is available',
-  );
-  assert.equal(
-    localizeRuntimeMessage(copyFor("ja"), "Checking ChatGPT connector", "unknown-check", "ja"),
+    localizeRuntimeMessage(copyFor("en"), "Checking ChatGPT connector", undefined, "en"),
     "Checking ChatGPT connector",
   );
   assert.equal(
-    localizeRuntimeMessage(copyFor("ja"), 'ChatGPT connector "Codex Native2" is available (warning)', "connector", "ja"),
-    'ChatGPT connector "Codex Native2" is available (warning)',
+    localizeRuntimeMessage(copyFor("en"), "Tunnel runtime is not ready", "tunnel-runtime", "en"),
+    "Tunnel runtime is not ready",
+  );
+  assert.equal(
+    localizeRuntimeMessage(copyFor("en"), "Unexpected connector diagnostic", "connector", "en"),
+    "Unexpected connector diagnostic",
   );
 });
 
-test("launcher UI localizes doctor check messages", () => {
+test("launcher UI wires doctor check messages through localizeRuntimeMessage", () => {
   assert.match(
     appSource,
     /check\.status === "ok"\s*\?\s*localizeRuntimeMessage\(copy, check\.message, check\.id, language\)\s*:\s*check\.message/,
   );
 });
 
-
-
-test("native dialogs and IPC accept exactly the renderer's supported languages", () => {
+test("native dialogs and IPC accept only English as configured in languages.json", () => {
+  assert.deepEqual(Object.keys(languages), ["en"]);
   const trayControllerSource = read("launcher", "electron", "app", "tray-controller.cjs");
   const ipcRouterSource = read("launcher", "electron", "app", "ipc-router.cjs");
   const copySource = trayControllerSource.slice(
@@ -140,57 +91,19 @@ test("native dialogs and IPC accept exactly the renderer's supported languages",
     ipcRouterSource.indexOf("function validateBounds("),
   );
   const { nativeCopyFor, validateLanguage } = Function("languages", `${copySource}\n${validation}\nreturn {nativeCopyFor, validateLanguage};`)(languages);
+  assert.equal(validateLanguage("en"), "en");
   const english = nativeCopyFor("en");
-  for (const language of Object.keys(languages)) {
-    assert.equal(validateLanguage(language), language);
-    const copy = nativeCopyFor(language);
-    assert.deepEqual(Object.keys(copy).sort(), Object.keys(english).sort());
-    assert.ok(Object.values(copy).every(value => typeof value === "string" && value.trim()));
-    if (language !== "en") for (const key of ["quit", "remove", "retry", "startupTitle"]) assert.notEqual(copy[key], english[key]);
+  assert.ok(Object.values(english).every(value => typeof value === "string" && value.trim()));
+  assert.equal(nativeCopyFor("zh-CN"), english);
+
+  for (const language of ["zh-CN", "ja", "ko", "zh-TW", "__proto__", "constructor", "unknown", null, [], {}]) {
+    assert.throws(() => validateLanguage(language), /Language must/);
   }
-  for (const language of ["__proto__", "constructor", "unknown", null, [], {}]) assert.throws(() => validateLanguage(language), /Language must/);
 });
 
-test("all locales translate known doctor success checks without changing literal diagnostic data", () => {
-  const { copyFor, localizeRuntimeMessage } = loadI18nModule();
-  const fixturePath = "C:\\sample $&\\config.toml";
-  const checks = [
-    [undefined, "Checking local runtime", "checkingLocalRuntime"],
-    ["config", `Configuration is valid (${fixturePath})`, "doctorConfigValid", "{path}", fixturePath],
-    ["browser-host", "Embedded launcher browser is authenticated and reachable (pid 345)", "doctorBrowserReady", "{pid}", "345"],
-    ["codex", "Codex native model route is installed", "doctorCodexInstalled"],
-    ["service", "Launcher owns the background runtime", "doctorRuntimeOwned"],
-    ["chrome", `Chrome executable found: ${fixturePath}`, "doctorChromeFound", "{path}", fixturePath],
-    ["login", "ChatGPT login state has authenticated browser evidence", "doctorLoginVerified"],
-    ["service", "macOS background service is loaded", "doctorMacServiceLoaded"],
-  ];
-  for (const language of Object.keys(languages)) {
-    const copy = copyFor(language);
-    for (const [id, message, key, placeholder, value] of checks) {
-      const expected = placeholder ? copy[key].replace(placeholder, () => value) : copy[key];
-      assert.equal(localizeRuntimeMessage(copy, message, id, language), expected);
-      if (language !== "en") assert.notEqual(expected, message);
-      if (language !== "en") assert.notEqual(expected, message);
-      assert.equal(localizeRuntimeMessage(copy, message, "wrong-check", language), message);
-    }
-    for (const message of ["Configuration is invalid", "Embedded launcher browser is unavailable", "Original error $& /private/path"]) {
-      assert.equal(localizeRuntimeMessage(copy, message, "config", language), message);
-    }
-  }
-  for (const language of Object.keys(languages)) {
-    const copy = copyFor(language);
-    assert.equal(localizeRuntimeMessage(copy, "Unexpected connector diagnostic", "connector", language), "Unexpected connector diagnostic");
-  }
-  assert.equal(copyFor("ko").install, "모델 설치");
-  assert.equal(copyFor("zh-TW").install, "安裝模型");
-});
-
-
-test("plugin setup instructions show configured connector name in every language", () => {
+test("plugin setup instructions show configured connector name in English", () => {
   const { copyFor } = loadI18nModule();
   const connectorName = "Codex Work";
-  for (const language of Object.keys(languages)) {
-    const copy = copyFor(language, connectorName);
-    assert.ok(copy.connectorMigrationNotice.includes(connectorName));
-  }
+  const copy = copyFor("en", connectorName);
+  assert.ok(copy.connectorMigrationNotice.includes(connectorName));
 });

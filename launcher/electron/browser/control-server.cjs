@@ -38,11 +38,13 @@ function writeJson(response, status, body) {
 }
 
 class BrowserControlServer {
-  constructor({ logger, getBrowserHost, getPreferences, providerRegistry = null }) {
+  constructor({ logger, getBrowserHost, getPreferences, providerRegistry = null, performanceStore = null }) {
     this.logger = logger;
     this.getBrowserHost = getBrowserHost;
     this.getPreferences = getPreferences;
     this.providerRegistry = providerRegistry;
+    this.performanceStore = performanceStore;
+    this.performanceTurns = new Map();
     this.token = randomBytes(32).toString("base64url");
     this.port = 0;
     this.server = createServer((request, response) => {
@@ -109,9 +111,174 @@ class BrowserControlServer {
     }
   }
 
+  performanceTurnKey(body) {
+    return `${body.helperPid}:${body.traceId}`;
+  }
+
+  beginPerformanceTurn(body) {
+    const recordingId = this.performanceStore?.recordingId;
+    if (!recordingId) {
+      this.performanceTurns.clear();
+      return null;
+    }
+    for (const [key, entry] of this.performanceTurns) {
+      if (entry.recordingId !== recordingId) this.performanceTurns.delete(key);
+    }
+    return {
+      recordingId,
+      startedAt: performance.now(),
+      ...(typeof body.conversationIntent === "string"
+        ? { conversationIntent: body.conversationIntent }
+        : {}),
+      identity: {
+        traceId: body.traceId,
+        providerId: body.provider || "m365",
+        profileId: body.profileId,
+        ...(body.connectorIdentity?.endsWith(":assistant") ? { client: "assistant" } : {}),
+      },
+    };
+  }
+
+  rememberPerformanceLease(body, entry, lease, host) {
+    if (!entry || this.performanceStore?.recordingId !== entry.recordingId) return;
+    const tab = host.turnTabs?.get(lease.tabId);
+    entry.identity.tabId = lease.tabId;
+    entry.identity.profileId = tab?.profileId || entry.identity.profileId;
+    entry.identity.providerId = tab?.provider || entry.identity.providerId;
+    const candidateKind = lease.reused
+      ? "retained"
+      : (lease.acquisitionKind || tab?.acquisitionKind);
+    const acquisitionKind = ["cold", "fresh_pool", "retained"].includes(candidateKind)
+      ? candidateKind
+      : "cold";
+    entry.allocation = acquisitionKind;
+    entry.acquisitionKind = acquisitionKind;
+    entry.acquisitionTimings = lease.performanceTimings;
+    entry.acquireMs = performance.now() - entry.startedAt;
+    this.performanceTurns.set(this.performanceTurnKey(body), entry);
+    while (this.performanceTurns.size > 1024) {
+      this.performanceTurns.delete(this.performanceTurns.keys().next().value);
+    }
+  }
+
+  finishPerformanceTurn(entry, status, metadata = {}) {
+    if (!entry) return;
+    try {
+      this.performanceStore?.recordTurn(entry.recordingId, {
+        ...entry.identity,
+        modelId: metadata.modelId,
+        ...(typeof metadata.reusedCdp === "boolean" ? { reusedCdp: metadata.reusedCdp } : {}),
+        capabilityCache: metadata.capabilityCache,
+        capabilityCacheMissReason: metadata.capabilityCacheMissReason,
+        capabilityCacheArmed: metadata.capabilityCacheArmed,
+        capabilityCacheCommitted: metadata.capabilityCacheCommitted,
+        timestamp: Date.now(),
+        status,
+        allocation: entry.allocation || "unknown",
+        ...(entry.acquisitionKind ? { acquisitionKind: entry.acquisitionKind } : {}),
+        ...(entry.conversationIntent ? { conversationIntent: entry.conversationIntent } : {}),
+        timings: {
+          ...(metadata.timings && typeof metadata.timings === "object" ? metadata.timings : {}),
+          ...(entry.acquisitionTimings || {}),
+          acquireMs: entry.acquireMs ?? performance.now() - entry.startedAt,
+          totalMs: performance.now() - entry.startedAt,
+        },
+      });
+    } catch {
+      // Thu thập metric không được ảnh hưởng tới kết quả browser turn.
+    }
+  }
+
+  async handlePerformance(request, response) {
+    const route = request.url;
+    const store = this.performanceStore;
+    if (!store) {
+      writeJson(response, 503, { error: "performance_store_unavailable" });
+      return;
+    }
+
+    const summarize = snapshot => ({
+      recordingId: snapshot.recordingId,
+      storageError: snapshot.storageError,
+      sampleIntervalMs: snapshot.sampleIntervalMs,
+      activeSession: snapshot.sessions.find(session => session.id === snapshot.recordingId) ?? null,
+    });
+
+    if (request.method === "GET" && route === "/v1/performance/status") {
+      writeJson(response, 200, summarize(await store.snapshot()));
+      return;
+    }
+    if (request.method === "GET" && route === "/v1/performance/sessions") {
+      const snapshot = await store.snapshot();
+      writeJson(response, 200, { ...summarize(snapshot), sessions: snapshot.sessions });
+      return;
+    }
+    if (request.method === "GET" && route.startsWith("/v1/performance/sessions/")) {
+      let sessionId;
+      try {
+        sessionId = decodeURIComponent(route.slice("/v1/performance/sessions/".length));
+      } catch {
+        writeJson(response, 400, { error: "invalid_session_id" });
+        return;
+      }
+      if (!/^[a-zA-Z0-9._:/@+-]{1,160}$/.test(sessionId)) {
+        writeJson(response, 400, { error: "invalid_session_id" });
+        return;
+      }
+      const snapshot = await store.snapshot(sessionId);
+      // snapshot mặc định fallback sang phiên active/latest; API get phải khớp chính xác ID.
+      if (snapshot.selected?.id !== sessionId) {
+        writeJson(response, 404, { error: "performance_session_not_found" });
+        return;
+      }
+      writeJson(response, 200, { ...summarize(snapshot), session: snapshot.selected });
+      return;
+    }
+    if (request.method === "POST" && (
+      route === "/v1/performance/start" || route === "/v1/performance/stop"
+    )) {
+      let body;
+      try {
+        body = await readJson(request);
+      } catch {
+        writeJson(response, 400, { error: "invalid_performance_request" });
+        return;
+      }
+      const starting = route === "/v1/performance/start";
+      if (!body || typeof body !== "object" || Array.isArray(body)
+        || Object.keys(body).some(key => !starting || key !== "name")
+        || (body.name !== undefined && (
+          typeof body.name !== "string" || !body.name.trim() || body.name.length > 100
+        ))) {
+        writeJson(response, 400, { error: "invalid_performance_request" });
+        return;
+      }
+      const snapshot = starting ? await store.start(body.name) : await store.stop();
+      const status = summarize(snapshot);
+      // Start không được âm thầm đổi tên hoặc dừng recording đang hoạt động.
+      if (starting && body.name !== undefined && status.activeSession?.name !== body.name.trim()) {
+        writeJson(response, 409, {
+          error: "performance_recording_already_active",
+          ...status,
+        });
+        return;
+      }
+      writeJson(response, 200, {
+        ...status,
+        session: snapshot.sessions.find(session => session.id === snapshot.selected?.id) ?? null,
+      });
+      return;
+    }
+    writeJson(response, 404, { error: "not_found" });
+  }
+
   async handle(request, response) {
     if (!secureTokenMatches(this.token, request.headers.authorization)) {
       writeJson(response, 401, { error: "unauthorized" });
+      return;
+    }
+    if (request.url?.startsWith("/v1/performance/")) {
+      await this.handlePerformance(request, response);
       return;
     }
     const isTurn = request.url === "/v1/turn/start"
@@ -137,7 +304,40 @@ class BrowserControlServer {
         if (typeof body?.conversationKey !== "string" || !/^[a-f0-9]{64}$/.test(body.conversationKey)) {
           throw new Error("conversationKey is invalid");
         }
-        const released = releaseRetainedConversation(host, body.conversationKey);
+        const scope = {};
+        if (body.provider !== undefined) {
+          if (typeof body.provider !== "string" || !body.provider.trim()) {
+            throw new Error("provider is invalid");
+          }
+          const hasProvider = typeof host?._hasProvider === "function"
+            ? host._hasProvider(body.provider)
+            : host?.providerRegistry?.has?.(body.provider);
+          if (hasProvider === false) {
+            throw new Error(`Unknown browser provider: ${body.provider}`);
+          }
+          scope.providerId = body.provider;
+        }
+        if (body.profileId !== undefined) {
+          if (typeof body.profileId !== "string" || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(body.profileId.trim().toLowerCase())) {
+            throw new Error("profileId is invalid");
+          }
+          scope.profileId = body.profileId.trim().toLowerCase();
+        }
+        if (body.connectorIdentity !== undefined) {
+          if (typeof body.connectorIdentity !== "string"
+            || !body.connectorIdentity.trim()
+            || body.connectorIdentity.length > 80) {
+            throw new Error("connectorIdentity is invalid");
+          }
+          scope.connectorIdentity = body.connectorIdentity;
+        }
+        if (body.requirePersistedConversationId !== undefined) {
+          if (typeof body.requirePersistedConversationId !== "boolean") {
+            throw new Error("requirePersistedConversationId is invalid");
+          }
+          scope.requirePersistedConversationId = body.requirePersistedConversationId;
+        }
+        const released = releaseRetainedConversation(host, body.conversationKey, scope);
         this.logger.info("browser.retained_conversation_released", { released });
         writeJson(response, 200, { ok: true, released });
         return;
@@ -163,6 +363,17 @@ class BrowserControlServer {
       }
       if (body.requireRetainedConversation === true && body.conversationKey === undefined) {
         throw new Error("requireRetainedConversation requires conversationKey");
+      }
+      if (body.conversationIntent !== undefined) {
+        if (request.url !== "/v1/turn/start") {
+          throw new Error("conversationIntent is only valid for a turn start");
+        }
+        if (!["new", "resume", "unknown"].includes(body.conversationIntent)) {
+          throw new Error("conversationIntent is invalid");
+        }
+        if (body.conversationIntent === "new" && body.requireRetainedConversation === true) {
+          throw new Error("New conversation intent conflicts with requireRetainedConversation");
+        }
       }
       if (body.connectorIdentity !== undefined && body.conversationKey === undefined) {
         throw new Error("connectorIdentity requires conversationKey");
@@ -217,6 +428,7 @@ class BrowserControlServer {
         }
       }
       if (request.url === "/v1/turn/start") {
+        const performanceEntry = this.beginPerformanceTurn(body);
         const acquisition = new AbortController();
         const onClose = () => {
           if (!response.writableFinished) acquisition.abort(new Error("Browser turn acquisition caller disconnected"));
@@ -236,7 +448,16 @@ class BrowserControlServer {
           const normalizedProfileId = typeof body.profileId === "string" && body.profileId.trim()
             ? body.profileId.trim().toLowerCase()
             : undefined;
-          if (normalizedProfileId !== undefined) {
+          if (body.conversationIntent !== undefined) {
+            lease = await host.beginTurn(
+              ...baseArguments,
+              body.provider || host.provider || "m365",
+              acquisition.signal,
+              body.initialUrl ?? null,
+              normalizedProfileId ?? null,
+              body.conversationIntent,
+            );
+          } else if (normalizedProfileId !== undefined) {
             lease = await host.beginTurn(
               ...baseArguments,
               body.provider,
@@ -256,10 +477,23 @@ class BrowserControlServer {
               ? await host.beginTurn(...baseArguments, acquisition.signal)
               : await host.beginTurn(...baseArguments, body.provider, acquisition.signal);
           }
+          this.rememberPerformanceLease(body, performanceEntry, lease, host);
+        } catch (error) {
+          this.finishPerformanceTurn(
+            performanceEntry,
+            acquisition.signal.aborted || error?.code === "turn_cancelled" ? "aborted" : "failed",
+          );
+          throw error;
         } finally {
           response.off("close", onClose);
         }
-        writeJson(response, 200, { ok: true, ...lease });
+        writeJson(response, 200, {
+          ok: true,
+          ...lease,
+          ...(performanceEntry && this.performanceStore?.recordingId === performanceEntry.recordingId
+            ? { performanceRecordingId: performanceEntry.recordingId }
+            : {}),
+        });
         return;
       } else if (request.url === "/v1/turn/heartbeat") {
         host.heartbeatTurn(body.traceId, body.helperPid, body.refreshViewport === true);
@@ -280,6 +514,14 @@ class BrowserControlServer {
         const release = body.conversationId === undefined
           ? await host.endTurn(...endArguments)
           : await host.endTurn(...endArguments, body.conversationId);
+        const performanceKey = this.performanceTurnKey(body);
+        const performanceEntry = this.performanceTurns.get(performanceKey);
+        this.performanceTurns.delete(performanceKey);
+        this.finishPerformanceTurn(
+          performanceEntry,
+          release?.cancelledByUser ? "aborted" : release?.authenticationRequired ? "failed" : body.status,
+          body.performance && typeof body.performance === "object" ? body.performance : {},
+        );
         writeJson(response, 200, { ok: true, ...release });
         return;
       }
@@ -301,6 +543,7 @@ class BrowserControlServer {
   }
 
   async close() {
+    this.performanceTurns.clear();
     if (!this.server.listening) return;
     await new Promise((resolve, reject) => {
       this.server.close((error) => error ? reject(error) : resolve());

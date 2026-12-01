@@ -40,9 +40,18 @@ export class ChatGptAttachments {
     }
 
     const payloads = chatGptImageFilePayloads(images);
-    const directInput = page.locator(CHATGPT_SELECTORS.photoFileInput).first();
+    // Không chọn input camera hoặc input chỉ nhận một file cho batch nhiều ảnh.
+    // CSS selector list trả về theo thứ tự DOM, không theo thứ tự selector.
+    const inputSelector = payloads.length > 1
+      ? CHATGPT_SELECTORS.photoFileInput
+          .split(", ")
+          .map(selector => `${selector}[multiple]`)
+          .join(", ")
+      : CHATGPT_SELECTORS.photoFileInput;
+    const directInput = page.locator(inputSelector).first();
     if ((await directInput.count().catch(() => 0)) > 0) {
-      await directInput.setInputFiles(payloads);
+      signal?.throwIfAborted();
+      await directInput.setInputFiles(payloads, { timeout: 8_000 });
       await this.waitForUploadSettlement(page, signal, options);
       return true;
     }
@@ -64,7 +73,13 @@ export class ChatGptAttachments {
       page.waitForEvent("filechooser", { timeout: 8_000 }),
       uploadMenuItem.click({ timeout: 3_000 }),
     ]);
-    await fileChooser.setFiles(payloads);
+    signal?.throwIfAborted();
+    if (payloads.length > 1 && !fileChooser.isMultiple()) {
+      throw new Error(
+        "[chatgpt-attachments] File chooser không hỗ trợ đính kèm nhiều ảnh cùng lúc.",
+      );
+    }
+    await fileChooser.setFiles(payloads, { timeout: 8_000 });
     await page.keyboard?.press("Escape").catch(() => {});
     await this.waitForUploadSettlement(page, signal, options);
     return true;

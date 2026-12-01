@@ -1,6 +1,7 @@
 import type { Page } from "playwright-core";
 import type { ProviderReportedTokens } from "../../../usage/types";
 import { acquirePageFocusEmulation } from "./cdp-focus-emulation";
+import { PerformanceTurnContext } from "../execution/performance-turn-context";
 
 export interface BaseBrowserRunOptions {
   prompt: string;
@@ -22,6 +23,7 @@ export interface BaseBrowserTurnResult {
   rawResponse: string;
   conversationId?: string;
   providerReportedTokens?: ProviderReportedTokens;
+  responseSource?: "clipboard" | "dom";
 }
 
 export interface BrowserObservation {
@@ -87,33 +89,45 @@ export abstract class BaseWebBrowserWorker<
   ): Promise<TResult> {
     this.throwIfAborted(options.signal, "before start");
 
-    await this.initializeTurnState(page, options);
-    const releaseFocusEmulation = await acquirePageFocusEmulation(page);
+    const metrics = PerformanceTurnContext.get(page);
+    const measure = <T>(field: string, operation: () => Promise<T>): Promise<T> =>
+      metrics ? metrics.measure(field, operation) : operation();
+
+    await measure("workerInitializationMs", () => this.initializeTurnState(page, options));
+    const releaseFocusEmulation = await measure(
+      "workerInitializationMs",
+      () => acquirePageFocusEmulation(page),
+    );
     const stopHeartbeatLoop = this.startHeartbeatLoop(options);
     try {
-      await this.navigate(page, options);
-      await this.prepareProvider(page, options);
+      await measure("navigationMs", () => this.navigate(page, options));
+      await measure("providerPreparationMs", () => this.prepareProvider(page, options));
       await this.sendTrackedHeartbeat(options);
 
-      const baseline = await this.captureResponseBaseline(page, options);
-
-      await this.insertPrompt(page, options.prompt, options);
-      await this.submitPrompt(page, options);
-
-      const observation = await this.waitForCompletion(
-        page,
-        baseline,
-        options,
+      const baseline = await measure(
+        "baselineCaptureMs",
+        () => this.captureResponseBaseline(page, options),
       );
-      const rawResponse = await this.extractCompletedResponse(
-        page,
-        {
+
+      await measure("promptInsertionMs", () => this.insertPrompt(page, options.prompt, options));
+      await measure("promptSubmissionMs", () => this.submitPrompt(page, options));
+      metrics?.markSubmitted();
+
+      const observation = await measure(
+        "responseWaitMs",
+        () => this.waitForCompletion(page, baseline, options),
+      );
+      const rawResponse = await measure(
+        "responseExtractionMs",
+        () => this.extractCompletedResponse(page, {
           baseline,
           observation,
-        },
-        options,
+        }, options),
       );
-      const conversationId = await this.resolveConversationId(page, options);
+      const conversationId = await measure(
+        "conversationResolutionMs",
+        () => this.resolveConversationId(page, options),
+      );
 
       return this.createResult(
         {
@@ -121,14 +135,17 @@ export abstract class BaseWebBrowserWorker<
           ...(conversationId ? { conversationId } : {}),
         },
         options,
+        page,
       );
     } catch (error) {
       await this.handleExecutionError(error, page, options);
       throw error;
     } finally {
-      stopHeartbeatLoop();
-      await releaseFocusEmulation().catch(() => {});
-      await this.cleanupTurnState(page, options);
+      await measure("cleanupMs", async () => {
+        stopHeartbeatLoop();
+        await releaseFocusEmulation().catch(() => {});
+        await this.cleanupTurnState(page, options);
+      });
     }
   }
 
@@ -269,6 +286,7 @@ export abstract class BaseWebBrowserWorker<
   protected createResult(
     result: BaseBrowserTurnResult,
     _options?: TOptions,
+    _page?: Page,
   ): TResult {
     return result as TResult;
   }
@@ -349,6 +367,9 @@ export abstract class BaseWebBrowserWorker<
         options,
       );
       lastObservation = observation;
+      if (observation.text.trim()) {
+        PerformanceTurnContext.get(page)?.markFirstText();
+      }
       const activityKey =
         observation.activityKey ??
         `${observation.isGenerating}:${observation.text}`;

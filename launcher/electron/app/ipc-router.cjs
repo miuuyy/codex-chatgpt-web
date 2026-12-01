@@ -62,6 +62,8 @@ class IpcRouter {
       personalizationStore,
       skillsStore,
       usageStore,
+      performanceStore,
+      responseParseStore,
       modelsStore,
       limitsStore,
       syncFailoverSettings,
@@ -463,6 +465,54 @@ class IpcRouter {
         throw new Error(errorMessage);
       }
       return { ok: true, path: allowedPath };
+    });
+    handle("launcher:performance-get", (_event, sessionId) => {
+      if (!performanceStore) throw new Error("Performance store is unavailable");
+      return performanceStore.snapshot(typeof sessionId === "string" ? sessionId : null);
+    });
+    handle("launcher:performance-start", (_event, name) => {
+      if (!performanceStore) throw new Error("Performance store is unavailable");
+      return performanceStore.start(typeof name === "string" ? name : "");
+    });
+    handle("launcher:performance-stop", () => {
+      if (!performanceStore) throw new Error("Performance store is unavailable");
+      return performanceStore.stop();
+    });
+    handle("launcher:response-parse-list", (_event, filters) => {
+      if (!responseParseStore) throw new Error("Response parse store is unavailable");
+      return responseParseStore.list(filters && typeof filters === "object" ? filters : {});
+    });
+    handle("launcher:response-parse-detail", (_event, recordId) => {
+      if (!responseParseStore) throw new Error("Response parse store is unavailable");
+      if (typeof recordId !== "string" || !recordId.trim()) {
+        throw new Error("Record id is required");
+      }
+      return responseParseStore.detail(recordId.trim());
+    });
+    handle("launcher:response-parse-clear", () => {
+      if (!responseParseStore) throw new Error("Response parse store is unavailable");
+      return responseParseStore.clear();
+    });
+    handle("launcher:response-parse-save-settings", (_event, patch) => {
+      if (!responseParseStore) throw new Error("Response parse store is unavailable");
+      return responseParseStore.saveSettings(
+        patch && typeof patch === "object" ? patch : {},
+      );
+    });
+    handle("launcher:response-parse-open-trace", async (_event, recordId) => {
+      if (!responseParseStore) throw new Error("Response parse store is unavailable");
+      if (typeof recordId !== "string" || !recordId.trim()) {
+        throw new Error("Record id is required");
+      }
+      const targetPath = responseParseStore.resolveOpenableTurnTracePath(recordId.trim());
+      if (!targetPath) {
+        throw new Error("Turn Trace file is not available for this record");
+      }
+      const errorMessage = await shell.openPath(targetPath);
+      if (errorMessage) {
+        throw new Error(errorMessage);
+      }
+      return { ok: true, path: targetPath };
     });
     handle("launcher:usage-get", (_event, range) => {
       if (!usageStore) throw new Error("Usage store is unavailable");

@@ -206,6 +206,8 @@ class BrowserHost {
     onProviderProfilesChanged = null,
     externalChromeLogin = null,
     backgroundWorkerHost = null,
+    performanceStore = null,
+    readProcessMetrics = null,
   }) {
     this.window = window;
     this.descriptorPath = descriptorPath;
@@ -215,6 +217,8 @@ class BrowserHost {
     this.getConnectorName = getConnectorName;
     this.helper = helper;
     this.logger = logger;
+    this.performanceStore = performanceStore;
+    this.readProcessMetrics = typeof readProcessMetrics === "function" ? readProcessMetrics : null;
     this.onProviderProfilesChanged = onProviderProfilesChanged;
     this.externalChromeLogin = externalChromeLogin;
     if (profile !== "production" && profile !== "development") {
@@ -401,7 +405,7 @@ class BrowserHost {
     const providerRunning = [...this.turnTabs.values()].some(
       (tab) => tab.status === "running" && (tab.provider || this.provider) === providerObj.id,
     );
-    if (providerRunning) {
+    if (providerRunning || this.turnTabManager?.hasPendingAllocation?.(providerObj.id)) {
       throw new Error(`Cannot switch or modify profiles for ${providerObj.displayName} while a Codex turn is running`);
     }
     if (this.manualOperation || this.loginOperation) {
@@ -511,6 +515,13 @@ class BrowserHost {
     this.authenticatedByProvider[providerObj.id] = cachedAuth;
 
     if (prevProfileId !== nextProfileId) {
+      this.turnTabManager?.freshSurfacePool?.invalidate(
+        identity => identity.providerId === providerObj.id,
+        "profile-switched",
+      );
+      this.turnTabManager?.freshPrewarmPolicy?.reset(
+        identity => identity.providerId === providerObj.id,
+      );
       this._destroyManagedPrimaryView(providerObj.id);
     }
 
@@ -586,6 +597,13 @@ class BrowserHost {
   async deleteProviderProfile(providerId, profileId) {
     const providerObj = this._assertProfileMutationAllowed(providerId);
     const normalizedId = typeof profileId === "string" ? profileId.trim().toLowerCase() : "";
+    this.turnTabManager?.freshSurfacePool?.invalidate(
+      identity => identity.providerId === providerObj.id && identity.profileId === normalizedId,
+      "profile-deleted",
+    );
+    this.turnTabManager?.freshPrewarmPolicy?.reset(
+      identity => identity.providerId === providerObj.id && identity.profileId === normalizedId,
+    );
     if (normalizedId === providerObj.getActiveProfileId() && normalizedId !== "default") {
       await this.switchProviderProfile(providerObj.id, "default");
     }
@@ -1485,6 +1503,7 @@ class BrowserHost {
     acquisitionSignal,
     initialUrl,
     profileId,
+    conversationIntent,
   ) {
     const args = [
       traceId,
@@ -1496,7 +1515,9 @@ class BrowserHost {
       providerOrSignal,
       acquisitionSignal,
     ];
-    if (profileId !== undefined && profileId !== null) {
+    if (conversationIntent !== undefined) {
+      args.push(initialUrl ?? null, profileId ?? null, conversationIntent);
+    } else if (profileId !== undefined && profileId !== null) {
       args.push(initialUrl ?? null, profileId);
     } else if (initialUrl !== undefined) {
       args.push(initialUrl);
@@ -1590,7 +1611,8 @@ class BrowserHost {
     if (this.externalChromeLogin.getState()?.active) {
       return this.snapshot();
     }
-    if (this.activeTraceId || [...this.turnTabs.values()].some((tab) => tab.status === "running")) {
+    if (this.activeTraceId || this.turnTabManager?.hasPendingAllocation?.()
+      || [...this.turnTabs.values()].some((tab) => tab.status === "running")) {
       throw new Error("Cannot start Chrome sign-in while a Codex turn is running");
     }
     if (providerId && providerId !== this.provider && typeof this.switchProvider === "function") {
@@ -1607,6 +1629,10 @@ class BrowserHost {
     const activeProfile = providerObj.getProfiles?.().find((item) => item.id === activeProfileId);
     const profileName = activeProfile?.name || providerObj.displayName;
 
+    this.turnTabManager?.freshSurfacePool?.invalidate(
+      identity => identity.providerId === providerObj.id,
+      "external-login",
+    );
     this.externalChromeLogin.start({
       providerId: providerObj.id,
       providerDisplayName: providerObj.displayName,
@@ -1825,6 +1851,16 @@ class BrowserHost {
           shouldMarkSignedOut = explicitlyLoginScreen || hasCookies === false;
         }
         if (shouldMarkSignedOut) {
+          const activeProfileId = providerObj.getActiveProfileId?.() || "default";
+          this.turnTabManager?.freshSurfacePool?.invalidate(
+            identity => identity.providerId === providerObj.id
+              && identity.profileId === activeProfileId,
+            "authentication-lost",
+          );
+          this.turnTabManager?.freshPrewarmPolicy?.reset(
+            identity => identity.providerId === providerObj.id
+              && identity.profileId === activeProfileId,
+          );
           this.authenticatedByProvider[providerObj.id] = false;
           providerObj.updateProfileAuthentication?.(providerObj.getActiveProfileId?.(), false);
           this._persistProviderProfiles?.(providerObj);
@@ -1898,6 +1934,9 @@ class BrowserHost {
 
   async withManualOperation(name, action) {
     await this.ready();
+    if (this.turnTabManager?.hasPendingAllocation?.()) {
+      throw new Error("Browser is allocating a Codex turn");
+    }
     if (this.activeTraceId) {
       throw new Error(`Browser is running Codex turn ${this.activeTraceId}`);
     }
@@ -1906,6 +1945,10 @@ class BrowserHost {
     }
     this.activateHomeSurface();
     this.manualOperation = name;
+    this.turnTabManager?.freshSurfacePool?.invalidate(
+      () => true,
+      "manual-operation",
+    );
     const contents = this.view?.webContents;
     if (contents && !contents.isDestroyed()) contents.setBackgroundThrottling(false);
     const providerLabel = resolveProviderFromHost(this).displayName;

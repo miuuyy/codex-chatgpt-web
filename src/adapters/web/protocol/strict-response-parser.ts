@@ -34,6 +34,8 @@ export type StrictWebResponseResult =
   | {
     kind: "tool_calls";
     calls: StrictWebToolCall[];
+    /** Ghi chú tiến độ (preamble) model viết trước tool frame đầu tiên; chỉ hiển thị, không thực thi. */
+    commentary?: string;
     rawResponse: string;
   }
   | {
@@ -154,8 +156,9 @@ function unwrapTransportFence(rawResponse: string): string {
     trimmed = trailingFenceMatch[1].trim();
   }
 
-  // 3. Tự động làm sạch leading backticks còn sót lại ở đầu trước <webResponse>
-  const leadingFenceMatch = trimmed.match(/^`{1,4}(?:markdown)?[ \t\r\n]+(<webResponse>[\s\S]*)$/);
+  // 3. Tự động làm sạch leading backticks (kèm nhãn ngôn ngữ bất kỳ như xml, markdown, plaintext...)
+  // còn sót lại ở đầu trước <webResponse>; yêu cầu xuống dòng sau nhãn ngôn ngữ để không ăn nhầm lời dẫn.
+  const leadingFenceMatch = trimmed.match(/^`{1,4}(?:[\w+-]*[ \t]*\r?\n|[ \t]+)(<webResponse>[\s\S]*)$/);
   if (leadingFenceMatch) {
     trimmed = leadingFenceMatch[1].trim();
   }
@@ -428,7 +431,7 @@ function buildMissingEnvelopeMessage(
   );
 
   lines.push(
-    "Nếu phản hồi nhằm thực thi action: phát lại toàn bộ action trong đúng một root response envelope hoàn chỉnh; không chèn final answer hoặc lời dẫn vào envelope.",
+    "Nếu phản hồi nhằm thực thi action: phát lại toàn bộ action trong đúng một root response envelope hoàn chỉnh; không chèn final answer vào envelope; ghi chú tiến độ (nếu có) chỉ đặt trong 1 thẻ <commentary> ở đầu envelope.",
     "Nếu phản hồi chỉ là final answer: giữ nguyên ý nghĩa, loại bỏ các reserved control marker trên hoặc diễn đạt chúng bằng ngôn ngữ tự nhiên; không chép nguyên cú pháp điều khiển.",
     "Chỉ phát lại phản hồi vừa bị từ chối, không tiếp tục sang bước mới."
   );
@@ -549,16 +552,292 @@ function parsePatchToolCall(
   return { name: "apply_patch", arguments: { input: patch } };
 }
 
+/** Khoảng trống hợp lệ giữa các envelope bị tách: chỉ whitespace và dòng fence markdown (``` / ````markdown). */
+const SPLIT_ENVELOPE_GAP_REGEX = /^(?:\s*`{3,}[\w-]*)*\s*$/;
+const SPLIT_ENVELOPE_BLOCK_REGEX = /<webResponse>([\s\S]*?)<\/webResponse>/g;
+const SIBLING_ENVELOPE_REGEX =
+  /<\/webResponse>(?:\s*(?:`{3,}|~{3,})[\w-]*)*\s*<webResponse>/;
+const COMMENTARY_TAG_REGEX = /<\/?commentary\s*>/gi;
+const COMMENTARY_OPEN_REGEX = /<commentary\s*>/i;
+const COMMENTARY_CLOSE_REGEX = /<\/commentary\s*>/i;
+
+/**
+ * Tìm tool frame đầu tiên nằm ngoài Markdown fenced code block.
+ * Các ví dụ XML trong ```xml ... ``` chỉ là nội dung tài liệu.
+ */
+function findFirstLineStartToolFrameOutsideMarkdownCode(content: string): number {
+  const lines = content.split(/\r?\n/);
+  let activeFence: { char: "`" | "~"; length: number } | null = null;
+  let lineOffset = 0;
+
+  for (const line of lines) {
+    if (activeFence) {
+      const closeMatch = line.match(/^\s*(`{3,}|~{3,})\s*$/);
+      if (
+        closeMatch &&
+        closeMatch[1][0] === activeFence.char &&
+        closeMatch[1].length >= activeFence.length
+      ) {
+        activeFence = null;
+      }
+    } else {
+      const fenceMatch = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
+
+      if (fenceMatch) {
+        const marker = fenceMatch[1];
+        const info = fenceMatch[2] || "";
+
+        if (marker[0] !== "`" || !info.includes("`")) {
+          activeFence = {
+            char: marker[0] as "`" | "~",
+            length: marker.length,
+          };
+        }
+      } else {
+        const frameMatch =
+          /^[ \t]*(?=<tool_call>|<custom_tool_call name="apply_patch">)/.exec(line);
+
+        if (frameMatch) {
+          return lineOffset + frameMatch[0].length;
+        }
+      }
+    }
+
+    lineOffset += line.length;
+    if (lineOffset < content.length) {
+      lineOffset += content.startsWith("\r\n", lineOffset) ? 2 : 1;
+    }
+  }
+
+  return -1;
+}
+
+const MAX_SALVAGE_COMMENTARY_LENGTH = 800;
+const COMMENTARY_HEADING_REGEX = /^\s*#{1,6}\s+\S/m;
+const COMMENTARY_TABLE_REGEX = /^\s*\|.+\|\s*\r?\n\s*\|[\s:|-]+\|/m;
+
+function isReportLikeCommentary(text: string): boolean {
+  const unwrapped = unwrapCommentary(text);
+  if (!unwrapped) return false;
+  if (unwrapped.length > MAX_SALVAGE_COMMENTARY_LENGTH) return true;
+  const plain = stripMarkdownCode(unwrapped);
+  return (
+    COMMENTARY_HEADING_REGEX.test(plain) ||
+    COMMENTARY_TABLE_REGEX.test(plain)
+  );
+}
+
+/**
+ * Gỡ bỏ commentary thừa nếu không hợp lệ
+ * (trích từ real-world): giữ cơ chế cứu hộ thụ động cho lời dẫn ngắn (<= 600 ký tự, không heading/bảng)
+ * và từ chối báo cáo từng phần lẫn với tool call.
+ */
+/**
+ * Gộp trường hợp model tách phản hồi thành nhiều khối `<webResponse>` liên tiếp
+ * (thường: khối đầu là commentary chữ thuần ngắn gọn, khối cuối là tool call).
+ *
+ * Chỉ gộp khi:
+ * - Giữa/quanh các khối chỉ có whitespace hoặc dòng fence markdown.
+ * - Mọi khối trừ khối cuối không chứa control marker ngoài code span và không phải báo cáo từng phần (heading/bảng/quá dài).
+ * Trả về `null` để giữ nguyên hành vi strict cũ khi không thỏa điều kiện.
+ */
+function mergeSplitResponseEnvelopes(rawResponse: string): string | null {
+  const blocks = [...rawResponse.matchAll(SPLIT_ENVELOPE_BLOCK_REGEX)];
+  if (blocks.length < 2) return null;
+
+  let cursor = 0;
+  for (const block of blocks) {
+    const start = block.index ?? 0;
+    if (!SPLIT_ENVELOPE_GAP_REGEX.test(rawResponse.slice(cursor, start))) return null;
+    cursor = start + block[0].length;
+  }
+  if (!SPLIT_ENVELOPE_GAP_REGEX.test(rawResponse.slice(cursor))) return null;
+
+  const inners = blocks.map(block => block[1].trim());
+  const leadingTexts = inners.slice(0, -1).filter(Boolean);
+  const hasControlInLeading = leadingTexts.some(
+    text => detectReservedControlMarkers(stripMarkdownCode(text)).length > 0,
+  );
+  if (hasControlInLeading) return null;
+  if (leadingTexts.some(text => isReportLikeCommentary(text))) return null;
+
+  return [
+    "````markdown",
+    ROOT_OPEN,
+    ...leadingTexts,
+    inners[inners.length - 1],
+    ROOT_CLOSE,
+    "````",
+  ].join("\n");
+}
+
+/**
+ * Phát hiện thẻ đóng `</webResponse>` đứng riêng một dòng ngoài code fence
+ * khi phía sau vẫn còn `<webResponse>` (bị ngăn bằng fence dính hoặc chữ chen giữa).
+ */
+function hasStandaloneEnvelopeCloseBeforeReopen(content: string): boolean {
+  const lines = content.split(/\r?\n/);
+  let activeFence: { char: "`" | "~"; length: number } | null = null;
+  let lineOffset = 0;
+
+  for (const line of lines) {
+    if (activeFence) {
+      const closeMatch = line.match(/^\s*(`{3,}|~{3,})\s*$/);
+      if (
+        closeMatch &&
+        closeMatch[1][0] === activeFence.char &&
+        closeMatch[1].length >= activeFence.length
+      ) {
+        activeFence = null;
+      }
+    } else {
+      const fenceMatch = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
+      if (fenceMatch) {
+        const marker = fenceMatch[1];
+        const info = fenceMatch[2] || "";
+        if (marker[0] !== "`" || !info.includes("`")) {
+          activeFence = {
+            char: marker[0] as "`" | "~",
+            length: marker.length,
+          };
+        }
+      } else if (line.trim() === ROOT_CLOSE) {
+        const lineEnd = lineOffset + line.length;
+        const nextOffset =
+          lineEnd + (content.startsWith("\r\n", lineEnd) ? 2 : 1);
+        if (content.slice(nextOffset).includes(ROOT_OPEN)) {
+          return true;
+        }
+      }
+    }
+
+    lineOffset += line.length;
+    if (lineOffset < content.length) {
+      lineOffset += content.startsWith("\r\n", lineOffset) ? 2 : 1;
+    }
+  }
+
+  return false;
+}
+
+/** Gỡ thẻ `<commentary>` nằm ngoài code span/fence và chuẩn hóa khoảng trắng. */
+function unwrapCommentary(text: string): string {
+  const stripped = transformOutsideMarkdownCode(text, {
+    dropCode: false,
+    dropEmptyTransformedLines: true,
+    mapPlain: plain => plain.replace(COMMENTARY_TAG_REGEX, ""),
+  });
+  return stripped.replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/**
+ * Xóa trọn khối `<commentary>...</commentary>` (đơn dòng hoặc đa dòng) ngoài Markdown code fence/span
+ * để commentary không hiển thị trong `final_answer`.
+ */
+function stripCommentaryBlocksOutsideMarkdownCode(content: string): string {
+  const lines = content.split(/\r?\n/);
+  const resultLines: string[] = [];
+  let activeFence: { char: "`" | "~"; length: number } | null = null;
+  let inCommentaryBlock = false;
+
+  const stripFromPlainSegment = (plain: string): string => {
+    let out = "";
+    let cursor = 0;
+
+    while (cursor < plain.length) {
+      const rest = plain.slice(cursor);
+      if (inCommentaryBlock) {
+        const closeMatch = COMMENTARY_CLOSE_REGEX.exec(rest);
+        if (!closeMatch) {
+          return out;
+        }
+        cursor += closeMatch.index + closeMatch[0].length;
+        inCommentaryBlock = false;
+      } else {
+        const openMatch = COMMENTARY_OPEN_REGEX.exec(rest);
+        if (!openMatch) {
+          out += rest;
+          break;
+        }
+        out += rest.slice(0, openMatch.index);
+        cursor += openMatch.index + openMatch[0].length;
+        inCommentaryBlock = true;
+      }
+    }
+
+    return out;
+  };
+
+  for (const line of lines) {
+    if (activeFence) {
+      const closeMatch = line.match(/^\s*(`{3,}|~{3,})\s*$/);
+      if (
+        closeMatch &&
+        closeMatch[1][0] === activeFence.char &&
+        closeMatch[1].length >= activeFence.length
+      ) {
+        activeFence = null;
+      }
+      resultLines.push(line);
+      continue;
+    }
+
+    if (!inCommentaryBlock) {
+      const fenceMatch = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
+      if (fenceMatch) {
+        const marker = fenceMatch[1];
+        const info = fenceMatch[2] || "";
+        if (marker[0] !== "`" || !info.includes("`")) {
+          activeFence = { char: marker[0] as "`" | "~", length: marker.length };
+          resultLines.push(line);
+          continue;
+        }
+      }
+    }
+
+    const startedLineInCommentary = inCommentaryBlock;
+    const wasEmptyBefore = line.trim().length === 0;
+    const transformed = mapNonCodeInLine(line, {
+      dropCode: false,
+      mapPlain: stripFromPlainSegment,
+    });
+
+    if (
+      transformed.trim().length === 0 &&
+      (startedLineInCommentary || !wasEmptyBefore)
+    ) {
+      continue;
+    }
+    resultLines.push(transformed);
+  }
+
+  return resultLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/** Final answer ẩn các khối `<commentary>...</commentary>` ngoài code, trừ trường hợp toàn bộ nội dung chỉ nằm trong `<commentary>`. */
+function normalizeFinalAnswerContent(content: string): string {
+  if (!/<\/?commentary\s*>/i.test(content)) {
+    return content;
+  }
+  const stripped = stripCommentaryBlocksOutsideMarkdownCode(content);
+  return stripped.length > 0 ? unwrapCommentary(stripped) : unwrapCommentary(content);
+}
+
 /**
  * Parser fail-closed cho response Web protocol (`<webResponse>`).
  *
  * Đây là framed protocol parser, không phải XML DOM parser tổng quát: phần final answer là Markdown
  * opaque và có thể chứa HTML/code không hợp lệ theo XML. Parser chỉ diễn giải các control frame
  * chính xác; nội dung Markdown không bao giờ được quét để suy đoán shell/JSON tool call.
+ *
+ * Commentary: văn bản Markdown đứng TRƯỚC tool frame đầu tiên (có hoặc không bọc `<commentary>`)
+ * được tách thành `commentary` để hiển thị như preamble, thay vì hủy cả batch. Văn bản chen giữa
+ * hoặc sau các tool frame, hay commentary chứa control marker, vẫn bị từ chối (fail-closed).
  */
 export function parseStrictWebResponse(rawResponse: string): StrictWebResponseResult {
-  const hasTransportFence = hasCompleteTransportFence(rawResponse);
-  const framed = unwrapTransportFence(rawResponse);
+  const effectiveResponse = mergeSplitResponseEnvelopes(rawResponse) ?? rawResponse;
+  const hasTransportFence = hasCompleteTransportFence(effectiveResponse);
+  const framed = unwrapTransportFence(effectiveResponse);
 
   if (!framed.trim()) {
     return protocolError(rawResponse, "EMPTY_RESPONSE", "Phản hồi Web không được rỗng.");
@@ -616,7 +895,8 @@ export function parseStrictWebResponse(rawResponse: string): StrictWebResponseRe
   const trimmedInner = inner.trim();
   const startsWithNestedEnvelope = trimmedInner.startsWith(ROOT_OPEN);
   const containsSiblingEnvelope =
-    /<\/webResponse>\s*<webResponse>/.test(trimmedInner);
+    SIBLING_ENVELOPE_REGEX.test(trimmedInner) ||
+    hasStandaloneEnvelopeCloseBeforeReopen(trimmedInner);
   if (startsWithNestedEnvelope || containsSiblingEnvelope) {
     return protocolError(rawResponse, "MULTIPLE_RESPONSE_ENVELOPES", "Mỗi lượt chỉ được chứa đúng một webResponse envelope.");
   }
@@ -632,6 +912,31 @@ export function parseStrictWebResponse(rawResponse: string): StrictWebResponseRe
   const calls: StrictWebToolCall[] = [];
   let offset = 0;
   let sawToolFrame = false;
+  let commentary: string | undefined;
+
+  // Tách commentary: chỉ nhận tool frame nằm ngoài Markdown fenced code block.
+  const frameStart = findFirstLineStartToolFrameOutsideMarkdownCode(content);
+  if (frameStart >= 0) {
+    const leading = content.slice(0, frameStart);
+    if (leading.trim()) {
+      if (detectReservedControlMarkers(stripMarkdownCode(leading)).length > 0) {
+        return protocolError(
+          rawResponse,
+          "MIXED_TOOL_AND_TEXT_CONTENT",
+          "Commentary trước tool call chứa control frame/tool syntax không đúng chuẩn; hủy toàn bộ atomic batch."
+        );
+      }
+      if (isReportLikeCommentary(leading)) {
+        return protocolError(
+          rawResponse,
+          "MIXED_TOOL_AND_TEXT_CONTENT",
+          "Không được viết báo cáo từng phần (heading/bảng/đoạn dài) chung với tool call; hãy chỉ xuất <tool_call> gọn hoặc để toàn bộ báo cáo ở lượt final answer cuối cùng."
+        );
+      }
+      commentary = unwrapCommentary(leading) || undefined;
+      offset = frameStart;
+    }
+  }
 
   while (offset < content.length) {
     const whitespace = content.slice(offset).match(/^\s*/)?.[0] ?? "";
@@ -674,13 +979,13 @@ export function parseStrictWebResponse(rawResponse: string): StrictWebResponseRe
       );
     }
 
-    return { kind: "final_answer", content, rawResponse };
+    return { kind: "final_answer", content: normalizeFinalAnswerContent(content), rawResponse };
   }
 
   if (calls.length > 0) {
-    return { kind: "tool_calls", calls, rawResponse };
+    return { kind: "tool_calls", calls, ...(commentary ? { commentary } : {}), rawResponse };
   }
-  return { kind: "final_answer", content, rawResponse };
+  return { kind: "final_answer", content: normalizeFinalAnswerContent(content), rawResponse };
 }
 
 export {

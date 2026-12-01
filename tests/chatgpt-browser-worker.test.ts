@@ -12,6 +12,7 @@ import {
   type ChatGptResponseBaseline,
 } from "../src/adapters/chatgpt";
 import { BaseWebBrowserWorker } from "../src/adapters/web/browser";
+import { PerformanceTurnContext } from "../src/adapters/web/execution/performance-turn-context";
 
 class TestableChatGptWorker extends ChatGptBrowserWorker {
   public async callNavigate(
@@ -241,6 +242,13 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
     let viewMode: "simple" | "models" = "simple";
     let currentModel = "GPT-6.2";
     let sliderValue = 1;
+    let forceModelListVerification = false;
+    let triggerClicks = 0;
+    let hiddenSliderClicks = 0;
+    let powerMode = false;
+    let powerFocused = false;
+    let powerEnabled = true;
+    let powerIgnoresInput = false;
     const effortNames = ["none", "medium", "high"] as const;
     const pressedKeys: string[] = [];
 
@@ -250,30 +258,51 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
       nth(index: number) { return makeLocator(`${kind}:${index}`); },
       async count() {
         if (kind === "radios") return 3;
+        if (kind === "power") return powerMode ? 1 : 0;
         return 1;
       },
       async isVisible() {
         if (kind === "trigger") return true;
         if (kind === "menu") return menuOpen;
         if (kind === "toggle") return menuOpen && viewMode === "simple";
-        if (kind === "sliderRow") return menuOpen && viewMode === "simple";
+        // Live UI keeps the slider mounted and geometrically visible behind
+        // model radios, but marks it aria-hidden.
+        if (kind === "sliderRow") return menuOpen;
         return menuOpen;
       },
       async click() {
-        if (kind === "trigger") menuOpen = true;
-        if (kind === "toggle") viewMode = "models";
+        if (kind === "trigger") {
+          triggerClicks += 1;
+          menuOpen = true;
+        }
+        if (kind === "toggle") {
+          viewMode = "models";
+          powerFocused = false;
+        }
+        if (kind === "sliderRow" && (viewMode === "models" || powerMode)) {
+          hiddenSliderClicks += 1;
+          throw new Error("Model radio intercepts slider pointer events");
+        }
         if (kind === "radios:1") {
           currentModel = "GPT-6";
           viewMode = "simple";
         }
       },
       async waitFor() {},
+      async focus() {
+        if (kind === "power" && powerMode && powerEnabled) {
+          powerFocused = true;
+        }
+      },
       async getAttribute(name: string) {
         if (kind === "trigger" && name === "data-selected-reasoning-effort") {
           return effortNames[sliderValue];
         }
         if (kind === "sliderThumb" && name === "aria-valuenow") {
           return String(sliderValue);
+        }
+        if (kind === "sliderThumb" && name === "aria-hidden") {
+          return viewMode === "models" || powerMode ? "true" : null;
         }
         if (kind.startsWith("radios:") && name === "aria-checked") {
           const idx = Number(kind.split(":")[1]);
@@ -289,10 +318,19 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
         return "";
       },
       async evaluate(fn?: (el: unknown, arg?: unknown) => unknown, arg?: unknown) {
+        if (kind === "power") {
+          return powerMode && powerEnabled && menuOpen && viewMode === "simple" &&
+            (arg !== true || powerFocused);
+        }
         if (kind === "sliderThumb") {
           return { min: 0, max: 2, now: sliderValue };
         }
         if (kind === "menu" && arg && typeof arg === "object") {
+          const params = arg as { radioSel?: string; expectedLabel?: string };
+          if (powerMode && params.radioSel && powerEnabled && viewMode === "simple") {
+            return params.expectedLabel === currentModel;
+          }
+          if (forceModelListVerification) return false;
           const typed = arg as { expectedShort?: string; isDefault?: boolean };
           if (typed.isDefault && currentModel === "GPT-6.2") return true;
           return typed.expectedShort === "6" && currentModel === "GPT-6";
@@ -300,6 +338,7 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
         return fn ? false : undefined;
       },
       locator(selector: string) {
+        if (selector.includes('aria-label="Power"')) return makeLocator("power");
         if (selector.includes("model-picker-view-toggle")) return makeLocator("toggle");
         if (selector.includes("menuitemradio")) return makeLocator("radios");
         if (selector.includes("data-reasoning-slider")) return makeLocator("sliderRow");
@@ -317,9 +356,21 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
       keyboard: {
         async press(key: string) {
           pressedKeys.push(key);
-          if (key === "ArrowRight") sliderValue = Math.min(2, sliderValue + 1);
-          if (key === "ArrowLeft") sliderValue = Math.max(0, sliderValue - 1);
-          if (key === "Escape") menuOpen = false;
+          const canAdjust = powerMode
+            ? powerFocused && powerEnabled && !powerIgnoresInput && viewMode === "simple"
+            : viewMode === "simple";
+          if (canAdjust && key === "ArrowRight") {
+            sliderValue = Math.min(2, sliderValue + 1);
+          }
+          if (canAdjust && key === "ArrowLeft") {
+            sliderValue = Math.max(0, sliderValue - 1);
+          }
+          if (key === "Escape") {
+            menuOpen = false;
+            // The new UI preserves the model track across close/reopen.
+            if (!powerMode) viewMode = "simple";
+            powerFocused = false;
+          }
         },
       },
       async waitForTimeout() {},
@@ -338,6 +389,83 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
     expect(sliderValue).toBe(2);
     expect(pressedKeys).toContain("ArrowRight");
     expect(menuOpen).toBe(false);
+
+    // Regression from the live B03 probe: the requested model is already
+    // checked in radio view, while the old high-effort slider is aria-hidden.
+    picker.clearCache(fakePage);
+    forceModelListVerification = true;
+    triggerClicks = 0;
+    pressedKeys.length = 0;
+
+    const lowResult = await picker.ensureCapabilityDetailed(fakePage, {
+      modelSlug: "chatgpt/gpt-6",
+      modelLabel: "GPT-6",
+      shortUiVersion: "6",
+      isAccountDefault: false,
+      thinkingEffort: "none",
+    });
+
+    expect(lowResult).toEqual({ modelSelected: true, effortAdjusted: true });
+    expect(sliderValue).toBe(0);
+    expect(triggerClicks).toBe(2);
+    expect(hiddenSliderClicks).toBe(0);
+    expect(pressedKeys.filter(key => key === "ArrowLeft")).toHaveLength(2);
+    expect(menuOpen).toBe(false);
+
+    // Current production UI: the aria-hidden thumb is only visual.
+    // Keyboard input must target the accessible Power menu item.
+    powerMode = true;
+    sliderValue = 2;
+    triggerClicks = 0;
+    pressedKeys.length = 0;
+    picker.clearCache(fakePage);
+
+    const lowTarget = {
+      modelSlug: "chatgpt/gpt-6",
+      modelLabel: "GPT-6",
+      shortUiVersion: "6",
+      isAccountDefault: false,
+      thinkingEffort: "none" as const,
+    };
+
+    expect(await picker.ensureCapabilityDetailed(fakePage, lowTarget))
+      .toEqual({ modelSelected: true, effortAdjusted: true });
+    expect(sliderValue).toBe(0);
+    expect(triggerClicks).toBe(1);
+    expect(hiddenSliderClicks).toBe(0);
+    expect(pressedKeys.filter(key => key === "ArrowLeft")).toHaveLength(2);
+    expect(viewMode).toBe("simple");
+
+    // Reverse direction must also be verified.
+    picker.clearCache(fakePage);
+    pressedKeys.length = 0;
+    expect(await picker.ensureCapabilityDetailed(fakePage, {
+      ...lowTarget,
+      thinkingEffort: "high",
+    })).toEqual({ modelSelected: true, effortAdjusted: true });
+    expect(sliderValue).toBe(2);
+    expect(pressedKeys.filter(key => key === "ArrowRight")).toHaveLength(2);
+
+    // Missing postcondition: stop after one input, never repeat blindly.
+    picker.clearCache(fakePage);
+    powerIgnoresInput = true;
+    pressedKeys.length = 0;
+    const unchanged = await picker.ensureCapabilityDetailed(fakePage, lowTarget);
+    expect(unchanged.modelSelected).toBe(true);
+    expect(unchanged.effortAdjusted).toBe(false);
+    expect(sliderValue).toBe(2);
+    expect(pressedKeys.filter(key => key === "ArrowLeft")).toHaveLength(1);
+
+    // Disabled Power must not receive input or fall back to the hidden thumb.
+    picker.clearCache(fakePage);
+    powerEnabled = false;
+    powerIgnoresInput = false;
+    pressedKeys.length = 0;
+    const disabled = await picker.ensureCapabilityDetailed(fakePage, lowTarget);
+    expect(disabled.effortAdjusted).toBe(false);
+    expect(sliderValue).toBe(2);
+    expect(pressedKeys.filter(key => key.startsWith("Arrow"))).toHaveLength(0);
+    expect(hiddenSliderClicks).toBe(0);
   });
 
   test("ChatGptBrowserWorker bỏ qua chờ /c/{id} khi retain=false và chặn retained conversation mismatch", async () => {
@@ -460,6 +588,74 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
     });
     expect(hydratedOk).toBe(true);
     expect(thinkPressed).toBe("true");
+  });
+
+  test("ChatGptCapabilityPicker không suy diễn account-default khi capability chưa xác minh", async () => {
+    const target = {
+      modelSlug: "chatgpt/gpt-6.2",
+      modelLabel: "GPT-6.2",
+      isAccountDefault: true,
+      thinkingEffort: "none" as const,
+    };
+    for (const scenario of ["missing", "ambiguous", "disabled", "invalid-state"]) {
+      let clicks = 0;
+      const page = {
+        async waitForTimeout() {},
+        locator(selector: string) {
+          if (selector.includes("aria-pressed")) {
+            return {
+              count: async () => scenario === "missing" ? 0 : scenario === "ambiguous" ? 2 : 1,
+              nth: () => ({
+                isVisible: async () => true,
+                isDisabled: async () => scenario === "disabled",
+                getAttribute: async (name: string) =>
+                  name === "aria-pressed" && scenario !== "invalid-state" ? "false" : null,
+                click: async () => { clicks += 1; },
+              }),
+            };
+          }
+          return { first: () => ({ isVisible: async () => false }) };
+        },
+      } as unknown as Page;
+      const result = await new ChatGptCapabilityPicker().ensureCapabilityDetailed(page, target, {
+        readyTimeoutMs: 0,
+      });
+      expect(result.modelSelected).toBe(false);
+      expect(result.effortAdjusted).toBe(false);
+      expect(clicks).toBe(0);
+    }
+  });
+
+  test("ChatGptCapabilityPicker không click Think lần hai khi postcondition chưa đạt", async () => {
+    let clicks = 0;
+    const page = {
+      async waitForTimeout() {},
+      locator(selector: string) {
+        if (selector.includes("aria-pressed")) {
+          return {
+            count: async () => 1,
+            nth: () => ({
+              isVisible: async () => true,
+              isDisabled: async () => false,
+              getAttribute: async (name: string) => name === "aria-pressed" ? "false" : null,
+              click: async () => {
+                clicks += 1;
+                throw new Error("Click timeout");
+              },
+            }),
+          };
+        }
+        return { first: () => ({ isVisible: async () => false }) };
+      },
+    } as unknown as Page;
+    const result = await new ChatGptCapabilityPicker().ensureCapabilityDetailed(page, {
+      modelSlug: "chatgpt/gpt-6.2",
+      modelLabel: "GPT-6.2",
+      isAccountDefault: true,
+      thinkingEffort: "high",
+    });
+    expect(result.effortAdjusted).toBe(false);
+    expect(clicks).toBe(1);
   });
 
   test("ChatGptCapabilityPicker & prepareProvider chờ Model Switcher thoát disabled và fail-closed nếu vẫn disabled", async () => {
@@ -715,7 +911,7 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
     expect(second).toEqual({ modelSelected: true, effortAdjusted: true });
     expect(triggerClicks).toBe(1);
 
-    // Khi model không có slider / thiếu data-selected-reasoning-effort vẫn cache đúng ở lượt 2
+    // Thiếu slider và effort attribute: không báo thành công hoặc cache kết quả chưa xác minh.
     picker.clearCache(pageWithCheckedRadio);
     hasEffortAttr = false;
     viewMode = "simple";
@@ -724,11 +920,83 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
     const sliderless1 = await picker.ensureCapabilityDetailed(pageWithCheckedRadio, target);
     const clicksAfterSliderless1 = triggerClicks;
     const sliderless2 = await picker.ensureCapabilityDetailed(pageWithCheckedRadio, target);
-    expect(sliderless1).toEqual({ modelSelected: true, effortAdjusted: true });
-    expect(sliderless2).toEqual({ modelSelected: true, effortAdjusted: true });
+    expect(sliderless1).toEqual({ modelSelected: true, effortAdjusted: false });
+    expect(sliderless2).toEqual({ modelSelected: true, effortAdjusted: false });
     expect(radioClicks).toBe(0);
     expect(clicksAfterSliderless1).toBe(2);
-    expect(triggerClicks).toBe(clicksAfterSliderless1);
+    expect(triggerClicks).toBeGreaterThan(clicksAfterSliderless1);
+
+    // Kiểm tra telemetry từ picker thật, mô phỏng document cache qua Page.evaluate.
+    picker.clearCache(pageWithCheckedRadio);
+    hasEffortAttr = true;
+    viewMode = "simple";
+    menuOpen = false;
+    triggerClicks = 0;
+    let armed = false;
+    let committed = false;
+    Object.assign(pageWithCheckedRadio, {
+      evaluate: async (_fn: unknown, command: { operation: string }) => {
+        switch (command.operation) {
+          case "clear":
+            armed = false;
+            committed = false;
+            return true;
+          case "arm":
+            armed = true;
+            committed = false;
+            return true;
+          case "commit":
+            committed = armed;
+            return committed;
+          case "read": {
+            const hit = armed && committed;
+            committed = false;
+            return hit;
+          }
+          default:
+            throw new Error("Unexpected cache operation");
+        }
+      },
+    });
+    const conversationKey = "telemetry-test-key";
+    const conversationId = "telemetry-test-conversation";
+    const coldMetrics = PerformanceTurnContext.attach(pageWithCheckedRadio, performance.now());
+    try {
+      expect(await picker.ensureCapabilityDetailed(pageWithCheckedRadio, target, {
+        cacheScope: { conversationKey, launcherReused: false },
+      })).toEqual({ modelSelected: true, effortAdjusted: true });
+      await picker.commitDocumentCache(pageWithCheckedRadio, conversationKey, conversationId);
+      expect(coldMetrics.snapshot()).toMatchObject({
+        capabilityCache: "miss",
+        capabilityCacheMissReason: "cold-allocation",
+        capabilityCacheArmed: true,
+        capabilityCacheCommitted: true,
+      });
+      expect(triggerClicks).toBe(1);
+    } finally {
+      PerformanceTurnContext.detach(pageWithCheckedRadio, coldMetrics);
+    }
+
+    const retainedMetrics = PerformanceTurnContext.attach(pageWithCheckedRadio, performance.now());
+    try {
+      expect(await picker.ensureCapabilityDetailed(pageWithCheckedRadio, target, {
+        cacheScope: {
+          conversationKey,
+          existingConversationId: conversationId,
+          launcherReused: true,
+        },
+      })).toEqual({ modelSelected: true, effortAdjusted: true });
+      await picker.commitDocumentCache(pageWithCheckedRadio, conversationKey, conversationId);
+      expect(retainedMetrics.snapshot()).toMatchObject({
+        capabilityCache: "hit",
+        capabilityCacheCommitted: true,
+      });
+      expect(retainedMetrics.snapshot().capabilityCacheMissReason).toBeUndefined();
+      expect(retainedMetrics.snapshot().capabilityCacheArmed).toBeUndefined();
+      expect(triggerClicks).toBe(1);
+    } finally {
+      PerformanceTurnContext.detach(pageWithCheckedRadio, retainedMetrics);
+    }
   });
 
   test("ChatGptAttachments không nuốt lỗi timeout/fatal upload error và resolve true khi upload settled", async () => {
@@ -827,6 +1095,96 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
     expect(pollStep).toBe(2);
   });
 
+  test("ChatGptAttachments loại input camera và yêu cầu multiple khi upload nhiều ảnh", async () => {
+    const attachments = new ChatGptAttachments();
+    const images = ["first.png", "second.png", "third.png"].map((name) => ({
+      ref: name,
+      name,
+      mimeType: "image/png",
+      dataUrl: "data:image/png;base64,AAAA",
+      buffer: Buffer.from(name),
+    }));
+    const uploaded: string[][] = [];
+    const selectors: string[] = [];
+    const page = {
+      isClosed: () => false,
+      waitForTimeout: async () => {},
+      evaluate: async () => ({ settled: true }),
+      locator: (selector: string) => {
+        selectors.push(selector);
+        return {
+          first: () => ({
+            count: async () => 1,
+            setInputFiles: async (payloads: Array<{ name: string }>) => {
+              uploaded.push(payloads.map(payload => payload.name));
+            },
+          }),
+        };
+      },
+    } as unknown as Page;
+    for (const count of [1, 2, 3]) {
+      expect(await attachments.attachImages(
+        page,
+        images.slice(0, count),
+        undefined,
+        { settlementTimeoutMs: 100, pollIntervalMs: 5 },
+      )).toBe(true);
+      const candidates = selectors[count - 1]!.split(", ");
+      for (const candidate of candidates) {
+        expect(candidate).toContain(":not([capture])");
+        expect(candidate).toContain(':not([aria-label="Take a photo"])');
+        expect(candidate).toContain(":not([disabled])");
+        expect(candidate.endsWith("[multiple]")).toBe(count > 1);
+      }
+    }
+    expect(uploaded).toEqual([
+      ["first.png"],
+      ["first.png", "second.png"],
+      ["first.png", "second.png", "third.png"],
+    ]);
+  });
+
+  test("ChatGptAttachments từ chối file chooser single-file khi upload nhiều ảnh", async () => {
+    const attachments = new ChatGptAttachments();
+    let setFilesCalls = 0;
+    let settlementCalls = 0;
+    const page = {
+      locator: (selector: string) => {
+        if (selector.includes('input[type="file"]')) {
+          return { first: () => ({ count: async () => 0 }) };
+        }
+        return {
+          first: () => ({
+            isVisible: async () => true,
+            click: async () => {},
+          }),
+          filter: () => ({
+            first: () => ({ click: async () => {} }),
+          }),
+        };
+      },
+      waitForEvent: async () => ({
+        isMultiple: () => false,
+        setFiles: async () => { setFilesCalls += 1; },
+      }),
+      evaluate: async () => {
+        settlementCalls += 1;
+        return { settled: true };
+      },
+    } as unknown as Page;
+    const images = ["first.png", "second.png"].map(name => ({
+      ref: name,
+      name,
+      mimeType: "image/png",
+      dataUrl: "data:image/png;base64,AAAA",
+      buffer: Buffer.from(name),
+    }));
+    await expect(attachments.attachImages(page, images))
+      .rejects.toThrow(/File chooser không hỗ trợ đính kèm nhiều ảnh/);
+    expect(setFilesCalls).toBe(0);
+    expect(settlementCalls).toBe(0);
+  });
+
   test("ChatGptBrowserWorker.insertPrompt không nuốt lỗi khi đính kèm ảnh thất bại", async () => {
     const worker = new ChatGptBrowserWorker();
     const helper = worker as unknown as {
@@ -867,6 +1225,84 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
     expect(composerLookupCalled).toBe(false);
   });
 
+  test("ChatGptBrowserWorker.submitPrompt không gửi lần hai khi click timeout nhưng generation đã bắt đầu", async () => {
+    const worker = new TestableChatGptWorker();
+    let clicks = 0;
+    let trials = 0;
+    let generating = false;
+    const helper = worker as unknown as {
+      findVisibleLocator: (page: Page, selector: string) => Promise<unknown>;
+      hasInFlightGeneration: (page: Page) => boolean;
+    };
+    helper.hasInFlightGeneration = () => generating;
+    helper.findVisibleLocator = async (_page, selector) => {
+      if (selector.includes("ProseMirror")) {
+        return { textContent: async () => "Test prompt" };
+      }
+      if (selector.includes("send-button")) {
+        return {
+          isEnabled: async () => true,
+          click: async (options?: { trial?: boolean }) => {
+            if (options?.trial) {
+              trials += 1;
+              if (trials === 1) throw new Error("Actionability timeout before dispatch");
+              return;
+            }
+            clicks += 1;
+            generating = true;
+            throw new Error("Click timeout after dispatch");
+          },
+        };
+      }
+      return undefined;
+    };
+    const page = { waitForTimeout: async () => {} } as unknown as Page;
+    await worker.callSubmitPrompt(page, { prompt: "Test prompt" } as Parameters<TestableChatGptWorker["callSubmitPrompt"]>[1]);
+    expect(trials).toBe(2);
+    expect(clicks).toBe(1);
+  });
+
+  test("ChatGptBrowserWorker.submitPrompt phân biệt lỗi đọc composer với nội dung trống", async () => {
+    const worker = new TestableChatGptWorker();
+    let reads = 0;
+    let clicks = 0;
+    let generating = false;
+    const helper = worker as unknown as {
+      findVisibleLocator: (page: Page, selector: string) => Promise<unknown>;
+      hasInFlightGeneration: (page: Page) => boolean;
+    };
+    helper.hasInFlightGeneration = () => generating;
+    helper.findVisibleLocator = async (_page, selector) => {
+      if (selector.includes("ProseMirror")) {
+        return {
+          textContent: async () => {
+            reads += 1;
+            if (reads === 1) throw new Error("Composer remounted");
+            if (reads === 2) return "";
+            if (reads === 4) return "Unexpected draft after trial";
+            return "Test prompt";
+          },
+        };
+      }
+      if (selector.includes("send-button")) {
+        return {
+          isEnabled: async () => true,
+          click: async (options?: { trial?: boolean }) => {
+            if (options?.trial) return;
+            expect(reads).toBeGreaterThanOrEqual(6);
+            clicks += 1;
+            generating = true;
+          },
+        };
+      }
+      return undefined;
+    };
+    const page = { waitForTimeout: async () => {} } as unknown as Page;
+    await worker.callSubmitPrompt(page, { prompt: "Test prompt" } as Parameters<TestableChatGptWorker["callSubmitPrompt"]>[1]);
+    expect(clicks).toBe(1);
+    expect(reads).toBeGreaterThanOrEqual(6);
+  });
+
   test("ChatGptBrowserWorker.insertPrompt focus composer mà không click chuột bị BelowComposer chặn", async () => {
     const worker = new ChatGptBrowserWorker();
     const helper = worker as unknown as {
@@ -881,7 +1317,15 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
     let focusCount = 0;
     let clickCount = 0;
     let evaluateCount = 0;
+    let composerText = "";
     const composer = {
+      async evaluate(_callback: unknown, text: string) {
+        evaluateCount += 1;
+        composerText = text;
+      },
+      async textContent() {
+        return composerText;
+      },
       async focus() {
         focusCount += 1;
       },
@@ -908,6 +1352,7 @@ describe("ChatGptBrowserWorker, DomObserver, ClipboardSalvage & CapabilityPicker
 
     expect(clickCount).toBe(0);
     expect(focusCount).toBeGreaterThan(0);
-    expect(evaluateCount).toBe(2);
+    expect(evaluateCount).toBe(1);
+    expect(composerText).toBe("x".repeat(1_501));
   });
 });

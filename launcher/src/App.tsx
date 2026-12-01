@@ -18,6 +18,8 @@ import { PersonalizationSurface } from "./components/PersonalizationSurface";
 import { ModelsSurface } from "./components/ModelsSurface";
 import { SkillsSurface } from "./components/SkillsSurface";
 import { UsageSurface } from "./components/UsageSurface";
+import { PerformanceSurface } from "./components/PerformanceSurface";
+import { ResponseParseSurface } from "./components/ResponseParseSurface";
 import { AppUpdaterSection } from "./components/AppUpdaterSection";
 import type {
   BrowserProviderInfo,
@@ -564,12 +566,26 @@ function LauncherShell({
                   label={copy.skills}
                   onClick={() => navigateSurface("skills")}
                 />
+              </SidebarGroup>
+              <SidebarGroup label={copy.monitoring}>
                 <SidebarItem
                   active={surface === "usage"}
                   badge={hasActiveLimitAlert ? <ActionDot tone="required" /> : null}
                   icon="activity"
                   label={copy.usage}
                   onClick={() => navigateSurface("usage")}
+                />
+                <SidebarItem
+                  active={surface === "performance"}
+                  icon="activity"
+                  label={copy.performance}
+                  onClick={() => navigateSurface("performance")}
+                />
+                <SidebarItem
+                  active={surface === "response-parser"}
+                  icon="logs"
+                  label={copy.responseParser}
+                  onClick={() => navigateSurface("response-parser")}
                 />
               </SidebarGroup>
             </nav>
@@ -653,6 +669,19 @@ function LauncherShell({
             ) : null}
             {surface === "usage" ? (
               <UsageSurface
+                api={api!}
+                copy={copy}
+                setError={setError}
+              />
+            ) : null}
+            {surface === "performance" ? (
+              <PerformanceSurface
+                api={api!}
+                copy={copy}
+              />
+            ) : null}
+            {surface === "response-parser" ? (
+              <ResponseParseSurface
                 api={api!}
                 copy={copy}
                 setError={setError}

@@ -52,7 +52,7 @@ import {
   type StrictWebResponseResult,
   type StrictWebToolCall,
 } from "./protocol/strict-response-parser";
-import { parseAndValidateJsonSchemaResponse } from "./protocol/json-schema-response";
+import { responseParseDiagnostics } from "./diagnostics";
 import { validateWebProtocolResponse } from "./protocol/validate-response";
 import { runWebProtocolRetry } from "./protocol/retry-response";
 import { emitWebProtocolResponse } from "./protocol/emit-response";
@@ -80,6 +80,7 @@ import type {
 import {
   acquireWebTurnSurface,
   releaseWebTurnSurface,
+  type AcquiredWebTurnSurface,
   type WebRuntimeLifecycleOps,
 } from "./runtime-lifecycle";
 
@@ -254,16 +255,41 @@ export class WebTurnEngine {
         const initialUrl = this.definition.browser.resolveInitialUrl?.({
           modelId: parsed.modelId,
         });
-        const acquired = await acquireWebTurnSurface({
-          definition: this.definition,
-          localBrowser: this.localBrowser,
-          turnTraceId,
-          conversationKey,
-          ...(initialUrl ? { initialUrl } : {}),
-          ...(currentProfileId ? { profileId: currentProfileId } : {}),
-          abortSignal: turnRegistration.signal,
-          ops: this.lifecycleOps,
-        });
+        const acquireStartedAt = new Date();
+        let acquired: AcquiredWebTurnSurface;
+        try {
+          acquired = await acquireWebTurnSurface({
+            definition: this.definition,
+            localBrowser: this.localBrowser,
+            turnTraceId,
+            conversationKey,
+            conversationIntent: hasPriorAssistantReply
+              ? "resume"
+              : !forceNewConversation && failoverAttempt === 0 ? "new" : "unknown",
+            ...(initialUrl ? { initialUrl } : {}),
+            ...(currentProfileId ? { profileId: currentProfileId } : {}),
+            abortSignal: turnRegistration.signal,
+            ops: this.lifecycleOps,
+          });
+        } catch (acquireErr) {
+          if (this.traceRecorder.isEnabled()) {
+            this.traceRecorder.recordEarlyTermination({
+              providerId: this.definition.id,
+              assistantName: this.definition.assistantName,
+              modelId: parsed.modelId,
+              threadId,
+              turnTraceId,
+              conversationKey,
+              isNewConversation: !hasPriorAssistantReply || forceNewConversation,
+              usedCustomCompilePrompt: Boolean(this.definition.compilePrompt),
+              parsed,
+              status: turnRegistration.signal.aborted ? "aborted" : "failed",
+              capturedAt: acquireStartedAt,
+              error: acquireErr,
+            });
+          }
+          throw acquireErr;
+        }
 
         const baseStateResolution = this.definition.conversation.resolveState
           ? this.definition.conversation.resolveState({
@@ -442,6 +468,7 @@ export class WebTurnEngine {
         conversationKey,
         existingConversationId,
         launcherReused: acquired.launcherReused,
+        ...(acquired.acquisitionKind ? { acquisitionKind: acquired.acquisitionKind } : {}),
         isNewConversation,
         usedCustomCompilePrompt: Boolean(this.definition.compilePrompt),
         parsed,
@@ -466,6 +493,7 @@ export class WebTurnEngine {
       const describedToolNames: string[] = [];
       let lastFailedToolName: string | undefined;
       let lastProtocolError: { code: string; message: string } | undefined;
+      let recordedAttemptRuntimeError = false;
 
       let retryNextProfileId: string | undefined;
       try {
@@ -594,10 +622,22 @@ export class WebTurnEngine {
                   ? this.definition.response.sanitizeRawResponse(result.rawResponse)
                   : result.rawResponse;
 
+                const parseDiagContext = {
+                  providerId: this.definition.id,
+                  traceId: turnTraceId,
+                  traceFilePath: traceSession?.getFilePath(),
+                  conversationId: activeConversationId,
+                  attempt: describeRound * (maxRetries + 1) + attempt + 1,
+                  source: result.responseSource ?? ("web" as const),
+                  extractedResponse: rawWebResponseForTrace,
+                  normalizedResponse: lastRaw,
+                };
+
                 if (structuredOutputFormat) {
-                  const jsonResult = parseAndValidateJsonSchemaResponse(
+                  const jsonResult = responseParseDiagnostics.parseJsonSchema(
                     lastRaw,
                     structuredOutputFormat,
+                    parseDiagContext,
                   );
                   traceSession?.recordAttemptOutcome({
                     rawWebResponse: rawWebResponseForTrace,
@@ -607,8 +647,11 @@ export class WebTurnEngine {
                   return jsonResult;
                 }
 
+                const parseStart = performance.now();
                 let parsedProtocol: StrictWebResponseResult =
                   parseStrictWebResponse(lastRaw);
+                const parserDurationMs =
+                  Math.round((performance.now() - parseStart) * 100) / 100;
 
                 if (
                   parsedProtocol.kind === "protocol_error" &&
@@ -649,6 +692,10 @@ export class WebTurnEngine {
                           "Đã đạt giới hạn số lần gọi tools.describe trong lượt này. Hãy gọi trực tiếp tool thực thi hoặc xuất câu trả lời cuối cùng.",
                         rawResponse: lastRaw,
                       };
+                      responseParseDiagnostics.record(
+                        { ...parseDiagContext, parserDurationMs },
+                        limitError,
+                      );
                       traceSession?.recordAttemptOutcome({
                         rawWebResponse: rawWebResponseForTrace,
                         sanitizedWebResponse: lastRaw,
@@ -659,6 +706,10 @@ export class WebTurnEngine {
 
                     pendingDescribeCalls = describeCalls;
                     pendingExternalCallsCount = parsedProtocol.calls.length - describeCalls.length;
+                    responseParseDiagnostics.record(
+                      { ...parseDiagContext, parserDurationMs },
+                      parsedProtocol,
+                    );
                     traceSession?.recordAttemptOutcome({
                       rawWebResponse: rawWebResponseForTrace,
                       sanitizedWebResponse: lastRaw,
@@ -713,6 +764,10 @@ export class WebTurnEngine {
                   lastFailedToolName = undefined;
                   lastProtocolError = undefined;
                 }
+                responseParseDiagnostics.record(
+                  { ...parseDiagContext, parserDurationMs },
+                  validatedResult,
+                );
                 traceSession?.recordAttemptOutcome({
                   rawWebResponse: rawWebResponseForTrace,
                   sanitizedWebResponse: lastRaw,
@@ -720,6 +775,25 @@ export class WebTurnEngine {
                 });
                 return validatedResult;
               } catch (attemptError) {
+                if (!turnRegistration.signal.aborted) {
+                  const recorded = responseParseDiagnostics.recordRuntimeError(
+                    attemptError,
+                    {
+                      providerId: this.definition.id,
+                      traceId: turnTraceId,
+                      traceFilePath: traceSession?.getFilePath(),
+                      conversationId: activeConversationId,
+                      attempt: describeRound * (maxRetries + 1) + attempt + 1,
+                      source: "web",
+                      rawResponse: rawWebResponseForTrace || undefined,
+                      extractedResponse: rawWebResponseForTrace || undefined,
+                      normalizedResponse: lastRaw || undefined,
+                    },
+                  );
+                  if (recorded) {
+                    recordedAttemptRuntimeError = true;
+                  }
+                }
                 traceSession?.recordAttemptOutcome({
                   rawWebResponse: rawWebResponseForTrace,
                   sanitizedWebResponse: lastRaw || undefined,
@@ -780,6 +854,17 @@ export class WebTurnEngine {
               console.warn(
                 `[${this.definition.logPrefix}] Phát hiện model lặp lại công cụ vừa lỗi (${repeatedToolName}); gửi nhắc sửa hướng nội bộ trước khi forward.`,
               );
+              responseParseDiagnostics.recordRuntimeEvent({
+                providerId: this.definition.id,
+                category: "loop_guard",
+                severity: "warn",
+                errorCode: "REPEATED_FAILED_TOOL_NUDGE",
+                errorMessage: `Phát hiện model lặp lại công cụ vừa lỗi (${repeatedToolName}); gửi nhắc sửa hướng nội bộ.`,
+                traceId: turnTraceId,
+                traceFilePath: traceSession?.getFilePath(),
+                conversationId: activeConversationId,
+                source: "web",
+              });
               roundPrompt = buildRepeatedFailedToolRecoveryPrompt({
                 toolName: repeatedToolName,
                 isApplyPatch:
@@ -938,6 +1023,18 @@ export class WebTurnEngine {
             nudgedRepeatedFailure: didRepeatedFailedToolNudge,
           })
         ) {
+          responseParseDiagnostics.recordRuntimeEvent({
+            providerId: this.definition.id,
+            category: "loop_guard",
+            severity: "error",
+            errorCode: "LOOP_GUARD_ABORTED",
+            errorMessage:
+              "Ngắt vòng lặp công cụ tự động do vượt ngưỡng lặp lại hoặc giới hạn lượt.",
+            traceId: turnTraceId,
+            traceFilePath: traceSession?.getFilePath(),
+            conversationId: activeConversationId,
+            source: "web",
+          });
           if (!structuredOutputFormat) {
             this.sessionStore.commitTurnPrompt(
               sessionKey,
@@ -1073,7 +1170,28 @@ export class WebTurnEngine {
           });
           if (failover.shouldFailover && failover.nextProfileId) {
             retryNextProfileId = failover.nextProfileId;
+            responseParseDiagnostics.recordRuntimeEvent({
+              providerId: this.definition.id,
+              category: "quota",
+              severity: "warn",
+              errorCode: "QUOTA_PROFILE_FAILOVER",
+              errorMessage: `Profile '${currentProfileId || "default"}' hết hạn mức model '${parsed.modelId}'; tự động chuyển sang profile '${failover.nextProfileId}'.`,
+              traceId: turnTraceId,
+              traceFilePath: traceSession?.getFilePath(),
+              conversationId: activeConversationId,
+              source: "web",
+            });
           }
+        }
+
+        if (!turnRegistration.signal.aborted && !recordedAttemptRuntimeError) {
+          responseParseDiagnostics.recordRuntimeError(error, {
+            providerId: this.definition.id,
+            traceId: turnTraceId,
+            traceFilePath: traceSession?.getFilePath(),
+            conversationId: activeConversationId,
+            source: "web",
+          });
         }
 
         if (!retryNextProfileId) {
@@ -1410,6 +1528,14 @@ export class WebTurnEngine {
           turnTraceId,
           conversationKey,
           ...(request.connectorIdentity ? { connectorIdentity: request.connectorIdentity } : {}),
+          conversationIntent: effectiveExistingId || request.isNewConversation === false
+            ? "resume"
+            : request.isNewConversation === true
+              && request.retain !== false
+              && !forceNewConversation
+              && failoverAttempt === 0
+              ? "new"
+              : "unknown",
           ...(initialUrl ? { initialUrl } : {}),
           ...(currentProfileId ? { profileId: currentProfileId } : {}),
           abortSignal: turnRegistration.signal,

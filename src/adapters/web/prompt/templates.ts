@@ -1,6 +1,6 @@
 /**
  * Các mẫu chỉ dẫn hệ thống (System Prompts) và lời nhắc thực thi công cụ (Tool Instructions)
- * dành riêng cho Microsoft 365 Copilot Web Adapter.
+ * dùng chung cho các Web Adapter (ChatGPT, Gemini, AI Studio, M365 Copilot).
  *
  * Tách biệt theo nguyên lý Single Responsibility Principle (SOLID):
  * Quản lý độc lập nội dung Prompt Engineering khỏi logic biên dịch ngữ cảnh.
@@ -22,26 +22,23 @@ export function buildUnifiedToolProtocol(
 
 Quy ước định dạng phản hồi (bắt buộc):
 
-1. Bọc toàn bộ tin nhắn trong DUY NHẤT 1 khối 4-backtick (\`\`\`\`markdown ... \`\`\`\`):
-   - Không viết bất kỳ chữ, lời chào hay thẻ nào nằm ngoài khối \`\`\`\`markdown ngoài cùng.
+1. Bọc toàn bộ tin nhắn trong DUY NHẤT 1 khối codeblock markdown:
+   - Không viết bất kỳ chữ, lời chào hay thẻ nào nằm ngoài khối codeblock ngoài cùng.
 
 2. Khi gọi công cụ hoặc sửa file (Action Turn):
-   - Đặt các thẻ \`<tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` thẳng bên trong \`<webResponse>...</webResponse>\`.
-   - Không chèn lời dẫn ("Để mình kiểm tra...") hay thẻ \`<thought>\`/\`<thinking>\` ở lượt gọi tool. Có thể gọi nhiều \`<tool_call>\` song song nếu chỉ đọc/kiểm tra.
+   - Xuất trực tiếp các thẻ \`<tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` bên trong \`<webResponse>...</webResponse>\`.
+   - KHÔNG viết lời dẫn, báo cáo từng phần, tóm tắt tiến độ hay thẻ \`<thought>\`/\`<thinking>\` ở lượt gọi tool (chỉ viết toàn bộ báo cáo/kết luận ở lượt Final Answer cuối cùng khi không còn gọi tool nào). Có thể gọi nhiều \`<tool_call>\` song song nếu chỉ đọc/kiểm tra.
    - Mẫu function tool:
-     \`\`\`\`markdown
      <webResponse>
      <tool_call>
      {"name": "<TOOL_NAME>", "arguments": {"<PARAM_NAME>": "<VALUE>"}}
      </tool_call>
      </webResponse>
-     \`\`\`\`
 
 3. Khi tạo mới hoặc chỉnh sửa file (chỉ dùng \`apply_patch\`, tuyệt đối không dùng shell cat/echo/heredoc hay \`write_file\`):
    - Mỗi lượt chỉ tạo hoặc sửa ĐÚNG 1 FILE DUY NHẤT.
    - Gộp các thay đổi gần nhau vào 1 hunk \`@@\` duy nhất; dòng ngữ cảnh (có 1 khoảng trắng đầu dòng) phải khớp chính xác 100% thụt lề file gốc; file mới hoặc file giao diện dễ lệch thẻ (HTML/XML/SVG/JSX/Vue) ưu tiên dùng \`*** Add File:\` kèm dấu \`+\` ở mỗi dòng.
    - Mẫu:
-     \`\`\`\`markdown
      <webResponse>
      <custom_tool_call name="apply_patch">
      *** Begin Patch
@@ -53,10 +50,9 @@ Quy ước định dạng phản hồi (bắt buộc):
      *** End Patch
      </custom_tool_call>
      </webResponse>
-     \`\`\`\`
 
 4. Khi hoàn tất và trả lời cho mình (Final Answer):
-   - Viết câu trả lời Markdown bên trong \`<webResponse>...</webResponse>\` (trong khối 4-backtick), không kèm thẻ tool.
+   - Viết câu trả lời Markdown bên trong \`<webResponse>...</webResponse>\` (trong khối codeblock), không kèm thẻ tool.
    - Nhắc tới file/dòng code thì gắn link tương đối kiểu [index.html](index.html) hoặc [app.ts — dòng 25](src/app.ts#L25).
 
 Khảo sát mã nguồn: bạn tự do chọn công cụ phù hợp, nhớ bỏ qua thư mục nặng như \`node_modules\`, \`.git\`, \`dist\`, \`build\`. Khi dùng PowerShell trên Windows để đọc/xuất nội dung UTF-8 (tiếng Việt), luôn thêm \`-Encoding UTF8\` vào \`Get-Content\` và đặt \`[Console]::OutputEncoding=[Text.Encoding]::UTF8\`. Chỉ dùng các tool có trong \`[MCP TOOL CATALOG]\` bên dưới.`;
@@ -152,14 +148,16 @@ Bạn quan sát trực tiếp hình ảnh đính kèm để phân tích giao di�
  */
 export function buildShortOutputFormatAnchor(): string {
   return `---
-Format bắt buộc: bọc toàn bộ phản hồi trong 1 khối \`\`\`\`markdown ... \`\`\`\` duy nhất chứa \`<webResponse>...</webResponse>\` (chỉ đặt \`<tool_call>\` / \`<custom_tool_call name="apply_patch">\` nếu gọi tool, hoặc Markdown thuần nếu kết luận).`;
+Format bắt buộc: bọc toàn bộ phản hồi trong DUY NHẤT 1 khối codeblock chứa đúng 1 cặp thẻ \`<webResponse>...</webResponse>\`.
+- Khi cần gọi tool: xuất thẳng \`<tool_call>\` / \`<custom_tool_call name="apply_patch">\` trong đúng 1 \`<webResponse>\`; KHÔNG viết lời dẫn, báo cáo từng phần hay câu chờ \`<tool_result>\` trước/sau tool call.
+- Chỉ viết câu trả lời Markdown đầy đủ bên trong \`<webResponse>\` ở lượt cuối cùng khi không còn gọi tool nào.`;
 }
 
 export const SHORT_OUTPUT_FORMAT_ANCHOR = buildShortOutputFormatAnchor();
 
 export function buildShortOutputFormatPlanAnchor(): string {
   return `---
-Format Plan Mode: bọc toàn bộ trong \`\`\`\`markdown ... \`\`\`\` chứa \`<webResponse>...</webResponse>\` (khảo sát thì đặt \`<tool_call>\`, chốt kế hoạch thì đặt \`<proposed_plan>...</proposed_plan>\`, chưa sửa file).`;
+Format Plan Mode: bọc toàn bộ trong codeblock chứa \`<webResponse>...</webResponse>\` (khảo sát thì đặt \`<tool_call>\`, chốt kế hoạch thì đặt \`<proposed_plan>...</proposed_plan>\`, chưa sửa file).`;
 }
 
 export const SHORT_OUTPUT_FORMAT_PLAN_ANCHOR = buildShortOutputFormatPlanAnchor();
@@ -201,12 +199,11 @@ export function buildRepeatedFailedToolRecoveryPrompt(options: {
 
 ${specificAction}
 
-Vui lòng trả lời lại ngay theo đúng khung:
-\`\`\`\`markdown
+Vui lòng trả lời lại ngay theo đúng khung sau trong 1 khối codeblock:
 <webResponse>
 ... gọi tool kiểm tra/đọc lại file hoặc patch đã sửa mới (KHÔNG lặp lại tham số cũ), HOẶC kết luận Markdown ...
 </webResponse>
-\`\`\`\``;
+`;
 }
 
 /**
@@ -272,11 +269,11 @@ export function formatUserInputAnswers(rawOutput: string): string {
 }
 
 /**
- * Lời nhắc định dạng nhẹ nhàng cho các lượt đàm thoại / hỏi đáp bình thường hàng ngày
+ * Lời nhắc định dạng cho các lượt đàm thoại / hỏi đáp bình thường hàng ngày.
+ * Dùng chung nội dung với anchor chuẩn để tránh lệch quy ước giữa các kịch bản.
  */
 export function buildPureConversationAnchor(): string {
-  return `---
-Format bắt buộc: bọc toàn bộ phản hồi trong \`\`\`\`markdown ... \`\`\`\` duy nhất chứa \`<webResponse>...</webResponse>\` (Markdown thuần để trả lời, hoặc \`<tool_call>\` / \`<custom_tool_call name="apply_patch">\` nếu cần thao tác).`;
+  return buildShortOutputFormatAnchor();
 }
 
 export const PURE_CONVERSATION_ANCHOR = buildPureConversationAnchor();
@@ -296,20 +293,20 @@ export function buildStructuredJsonOutputProtocol(
   options: StructuredJsonPromptOptions,
 ): string {
   const serializedSchema = JSON.stringify(options.schema);
-  return `Chào ${options.assistantName}, ở lượt này hệ thống cần kết quả dữ liệu có cấu trúc (Structured Output) để xử lý tự động theo JSON Schema "${options.schemaName}" (strict=${options.strict}):
+  return `Chào ${options.assistantName}, ở lượt này mình cần kết quả dữ liệu có cấu trúc (Structured Output) để ứng dụng trên máy mình đọc tự động theo JSON Schema "${options.schemaName}" (strict=${options.strict}):
 
 \`\`\`json
 ${serializedSchema}
 \`\`\`
 
-Quy tắc bắt buộc khi trả lời:
+Quy tắc bắt buộc khi bạn trả lời:
 1. Chỉ xuất DUY NHẤT 1 đối tượng JSON hợp lệ khớp chính xác với JSON Schema ở trên (đúng tên trường, đúng kiểu dữ liệu và đầy đủ các trường \`required\`).
-2. Ưu tiên đặt toàn bộ JSON bên trong DUY NHẤT 1 khối code \`\`\`json ... \`\`\` (hoặc xuất JSON thuần hợp lệ).
-3. TUYỆT ĐỐI KHÔNG xuất dạng YAML, danh sách gạch đầu dòng, lời chào, thẻ XML, hay văn bản giải thích bên ngoài JSON.`;
+2. BẮT BUỘC đặt toàn bộ JSON bên trong DUY NHẤT 1 code block \`\`\`json ... \`\`\` (KHÔNG xuất JSON trần bên ngoài code block để tránh lỗi xuống dòng/ký tự khi mình đọc lại).
+3. TUYỆT ĐỐI KHÔNG xuất dạng YAML, danh sách gạch đầu dòng, lời chào, thẻ XML, hay văn bản giải thích bên ngoài code block.`;
 }
 
 export const STRUCTURED_JSON_OUTPUT_ANCHOR = `[CHỐT ĐỊNH DẠNG ĐẦU RA BẮT BUỘC]:
-Chỉ trả về DUY NHẤT 1 JSON hợp lệ khớp chính xác với JSON Schema đã cung cấp (ưu tiên bọc trong khối \`\`\`json ... \`\`\`). Không kèm YAML hay bất kỳ chữ giải thích nào khác.`;
+BẮT BUỘC đặt toàn bộ DUY NHẤT 1 JSON hợp lệ khớp chính xác với JSON Schema đã cung cấp vào trong DUY NHẤT 1 code block \`\`\`json ... \`\`\` (KHÔNG xuất JSON trần bên ngoài code block, không kèm YAML hay bất kỳ chữ giải thích nào khác).`;
 
 /**
  * Các tùy chọn và hàm tạo yêu cầu format retry khi AI gửi phản hồi lệch quy ước
@@ -328,10 +325,10 @@ export function buildJsonSchemaRetryPrompt(options: {
   outputFormat: CodexJsonSchemaOutputFormat;
 }): string {
   const serializedSchema = JSON.stringify(options.outputFormat.schema);
-  return `Phản hồi vừa rồi của bạn chưa đúng định dạng JSON hợp lệ theo JSON Schema "${options.outputFormat.name}" nên hệ thống chưa đọc được:
+  return `Phản hồi vừa rồi của bạn chưa đúng định dạng JSON hợp lệ theo JSON Schema "${options.outputFormat.name}" nên ứng dụng trên máy mình chưa đọc được:
 - Lỗi phát hiện: ${options.message}
 
-Bạn vui lòng chỉ trả về DUY NHẤT 1 khối JSON hợp lệ tuân thủ đúng schema sau (KHÔNG viết YAML, KHÔNG viết lời giải thích, KHÔNG kèm thẻ XML):
+Bạn vui lòng gửi lại DUY NHẤT 1 code block \`\`\`json ... \`\`\` chứa đối tượng JSON hợp lệ tuân thủ đúng schema sau (KHÔNG xuất JSON trần bên ngoài code block, KHÔNG viết YAML, KHÔNG viết lời giải thích, KHÔNG kèm thẻ XML):
 
 \`\`\`json
 ${serializedSchema}
@@ -351,50 +348,47 @@ export function buildFormatRetryPrompt(options: FormatRetryOptions): string {
     return `Bạn ơi, công cụ bạn vừa yêu cầu gọi không tồn tại hoặc không được Codex IDE hỗ trợ ở phiên làm việc này (chưa có công cụ nào được chạy cả):
 - Điểm bị vấp: [${options.code}] ${options.message}
 
-Bạn vui lòng chỉ sử dụng công cụ đang xuất hiện trong [MCP TOOL CATALOG] (hoặc gọi \`tools.describe\` / \`tool_search\` nếu cần mở khóa). Không gọi công cụ không tồn tại, rồi gửi lại theo đúng response protocol nhé:
+Bạn vui lòng chỉ sử dụng công cụ đang xuất hiện trong [MCP TOOL CATALOG] (hoặc gọi \`tools.describe\` / \`tool_search\` nếu cần mở khóa). Không gọi công cụ không tồn tại, rồi gửi lại theo đúng response sau nhé, nhớ trả lời vào codeblock nhé:
 
-\`\`\`\`markdown
 <webResponse>
-... chỉ đặt các khối <tool_call> / <custom_tool_call name="apply_patch"> hoàn chỉnh (không kèm lời dẫn, không kèm <thought>), HOẶC nội dung câu trả lời Markdown cuối cùng ...
+... chỉ đặt các khối <tool_call> / <custom_tool_call name="apply_patch"> hoàn chỉnh (không kèm lời dẫn, không kèm <thought>), HOẶC nội dung câu trả lời dạng Markdown cuối cùng ...
 </webResponse>
-\`\`\`\``;
+`;
   }
 
   if (options.code === "DISALLOWED_COMMAND") {
     return `Bạn ơi, câu lệnh shell bạn yêu cầu vừa bị chính sách an toàn của IDE từ chối (chưa có công cụ nào được chạy ở lượt vừa rồi cả):
 - Điểm bị vấp: [${options.code}] ${options.message}
 
-Bạn vui lòng không sử dụng vòng lặp duyệt đọc file hàng loạt (foreach... Get-Content) hoặc wildcard (*.ext).
-Hãy đổi sang công cụ semantic phù hợp nếu công cụ đó có trong inventory hiện tại, hoặc dùng \`exec_command\` với đường dẫn cụ thể; sau đó gửi lại theo đúng response protocol nhé:
+Lệnh đọc nhiều file bằng wildcard (ví dụ \`Get-Content *.ts\`, \`cat *.ts\`) không được phép.
+Hãy liệt kê đường dẫn file cụ thể, hoặc dùng công cụ semantic phù hợp nếu công cụ đó có trong inventory hiện tại; sau đó gửi lại theo đúng response sau và cho vào codeblock nhé:
 
-\`\`\`\`markdown
 <webResponse>
 ... chỉ đặt các khối <tool_call> / <custom_tool_call name="apply_patch"> hoàn chỉnh (không kèm lời dẫn, không kèm <thought>), HOẶC nội dung câu trả lời Markdown cuối cùng ...
 </webResponse>
-\`\`\`\``;
+`;
   }
 
   if (options.code === "UNEXPECTED_PROPOSED_PLAN") {
     return `Kế hoạch đã được duyệt và tụi mình đang triển khai ở chế độ Default Mode (không phải Plan Mode):
 - Điểm bị vấp: [${options.code}] ${options.message}
 
-Tuyệt đối không xuất lại cặp thẻ \`<proposed_plan>...</proposed_plan>\` nữa. Hãy gọi thẳng \`<custom_tool_call name="apply_patch">\` / \`<tool_call>\` để thực hiện bước tiếp theo, hoặc viết câu trả lời Markdown cuối cùng (không kèm \`<proposed_plan>\`) trong khung sau:
+Tuyệt đối không xuất lại cặp thẻ \`<proposed_plan>...</proposed_plan>\` nữa. Hãy gọi thẳng \`<custom_tool_call name="apply_patch">\` / \`<tool_call>\` để thực hiện bước tiếp theo, hoặc viết câu trả lời cuối cùng (không kèm \`<proposed_plan>\`) trong codeblock theo format sau:
 
-\`\`\`\`markdown
 <webResponse>
 ... chỉ đặt các khối <tool_call> / <custom_tool_call name="apply_patch"> hoàn chỉnh, HOẶC nội dung câu trả lời Markdown cuối cùng ...
 </webResponse>
-\`\`\`\``;
+`;
   }
 
   return `Bạn ơi, tin nhắn vừa rồi bạn gửi hơi lệch quy ước định dạng một chút nên script cầu nối trên máy mình chưa bóc tách để chạy lệnh được (chưa có công cụ nào được chạy ở lượt vừa rồi cả).
 - Điểm bị vấp: [${options.code}] ${options.message}
 
-Bạn giúp mình gửi lại đúng nội dung bạn vừa định làm ở lượt trước vào chuẩn khung này để script mình đọc lại nhé:
+Bạn giúp mình gửi lại đúng nội dung bạn vừa định làm ở lượt trước vào codeblock với format này để script mình đọc lại nhé:
 
-\`\`\`\`markdown
+
 <webResponse>
 ... chỉ đặt các khối <tool_call> / <custom_tool_call name="apply_patch"> hoàn chỉnh (không kèm lời dẫn, không kèm <thought>), HOẶC nội dung câu trả lời Markdown cuối cùng ...
 </webResponse>
-\`\`\`\``;
+`;
 }
