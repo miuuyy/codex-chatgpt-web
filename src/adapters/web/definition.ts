@@ -129,6 +129,7 @@ export interface WebBrowserTurnExecutionOutput {
   rawResponse: string;
   conversationId?: string;
   providerReportedTokens?: ProviderReportedTokens;
+  responseSource?: "clipboard" | "dom";
 }
 
 export interface WebBrowserDriver {

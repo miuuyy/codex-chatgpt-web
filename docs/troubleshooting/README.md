@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **135** | Nút Copy ChatGPT ẩn do `content-visibility: hidden` khiến rơi sang DOM/Turndown và Response Parser log luôn ghi `source: "web"` | `chatgpt`, `web`, `diagnostics` | ⏳ Chờ User Test & Confirm | [135-chatgpt-copy-button-content-visibility-hidden.md](./135-chatgpt-copy-button-content-visibility-hidden.md) |
 | **134** | Structured JSON Schema xuất JSON trần bị Turndown chèn `\` cuối dòng và `&#x20;` gây `INVALID_JSON_SCHEMA_OUTPUT` | `web`, `assistant`, `prompt`, `protocol` | ⏳ Chờ User Test & Confirm | [134-structured-json-codeblock-and-turndown-hardbreak.md](./134-structured-json-codeblock-and-turndown-hardbreak.md) |
 | **133** | Lỗi parse Structured JSON Schema (`INVALID_JSON_SCHEMA_OUTPUT`) và lỗi hậu kiểm validation không ghi vào Response Parse Diagnostics | `web`, `assistant`, `diagnostics` | ⏳ Chờ User Test & Confirm | [133-structured-json-and-validation-errors-missing-from-response-parse-log.md](./133-structured-json-and-validation-errors-missing-from-response-parse-log.md) |
 | **132** | Tool call minh họa trong Markdown fenced code block bị nhận nhầm là action thật | \m365-copilot\, \web\, \protocol\ | ⏳ Chờ User Test & Confirm | 132-markdown-fenced-tool-call-false-positive.md |

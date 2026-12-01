@@ -603,7 +603,7 @@ export class WebTurnEngine {
                   traceFilePath: traceSession?.getFilePath(),
                   conversationId: activeConversationId,
                   attempt: describeRound * (maxRetries + 1) + attempt + 1,
-                  source: "web" as const,
+                  source: result.responseSource ?? ("web" as const),
                   extractedResponse: rawWebResponseForTrace,
                   normalizedResponse: lastRaw,
                 };

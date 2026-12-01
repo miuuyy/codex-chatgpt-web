@@ -90,11 +90,13 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
   >();
   private readonly retainedConversationIds = new WeakMap<Page, string>();
   private readonly networkTrackers = new WeakMap<Page, NetworkTracker>();
+  private readonly extractionSources = new WeakMap<Page, "clipboard" | "dom">();
 
   protected override async initializeTurnState(
     page: Page,
     _options: ChatGptBrowserRunOptions,
   ): Promise<void> {
+    this.extractionSources.delete(page);
     this.runtimeStates.set(page, this.domObserver.createRuntimeState());
     this.attachNetworkTracker(page);
   }
@@ -106,6 +108,7 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
     this.networkTrackers.get(page)?.cleanup();
     this.networkTrackers.delete(page);
     this.runtimeStates.delete(page);
+    this.extractionSources.delete(page);
   }
 
   protected override async handleExecutionError(
@@ -603,6 +606,7 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
       copied,
       domMarkdown,
     );
+    this.extractionSources.set(page, source);
 
     const state = this.runtimeStates.get(page);
     console.log(
@@ -683,6 +687,21 @@ export class ChatGptBrowserWorker extends BaseWebBrowserWorker<
           .then(() => true)
           .catch(() => false);
       });
+  }
+
+  protected override createResult(
+    result: BaseBrowserTurnResult,
+    _options?: ChatGptBrowserRunOptions,
+    page?: Page,
+  ): ChatGptTurnResult {
+    const responseSource = page ? this.extractionSources.get(page) : undefined;
+    if (page) {
+      this.extractionSources.delete(page);
+    }
+    return {
+      ...result,
+      ...(responseSource ? { responseSource } : {}),
+    };
   }
 
   private getRuntimeState(page: Page): ChatGptObserverRuntimeState {

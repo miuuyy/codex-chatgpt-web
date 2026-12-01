@@ -23,6 +23,7 @@ export interface BaseBrowserTurnResult {
   rawResponse: string;
   conversationId?: string;
   providerReportedTokens?: ProviderReportedTokens;
+  responseSource?: "clipboard" | "dom";
 }
 
 export interface BrowserObservation {
@@ -134,6 +135,7 @@ export abstract class BaseWebBrowserWorker<
           ...(conversationId ? { conversationId } : {}),
         },
         options,
+        page,
       );
     } catch (error) {
       await this.handleExecutionError(error, page, options);
@@ -284,6 +286,7 @@ export abstract class BaseWebBrowserWorker<
   protected createResult(
     result: BaseBrowserTurnResult,
     _options?: TOptions,
+    _page?: Page,
   ): TResult {
     return result as TResult;
   }

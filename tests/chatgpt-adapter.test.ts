@@ -1,19 +1,31 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Page } from "playwright-core";
 import {
   buildChatGptConversationUrl,
   CHATGPT_HOME_URL,
   ChatGptAdapter,
+  ChatGptBrowserWorker,
   ChatGptCapabilityPicker,
+  ChatGptClipboardSalvage,
   ChatGptModelProvider,
   chatGptConversationKey,
   createChatGptAdapter,
   isChatGptAuthUrl,
   normalizeChatGptConversationId,
   parseChatGptConversationId,
+  type ChatGptBrowserRunOptions,
+  type ChatGptResponseBaseline,
+  type ChatGptResponseObservation,
+  type ChatGptTurnResult,
 } from "../src/adapters/chatgpt";
+import { responseParseDiagnostics } from "../src/adapters/web/diagnostics";
+import type {
+  BaseBrowserTurnResult,
+  BrowserCompletionContext,
+} from "../src/adapters/web/browser";
 import { WebTurnEngine } from "../src/adapters/web/engine";
 import type { WebProviderDefinition } from "../src/adapters/web/definition";
 import type { WebRuntimeLifecycleOps } from "../src/adapters/web";
@@ -654,6 +666,272 @@ describe("ChatGptAdapter contract & URL helpers", () => {
       ]);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("ChatGptClipboardSalvage & responseSource propagation", () => {
+  const sampleBaseline: ChatGptResponseBaseline = {
+    assistantCount: 0,
+    assistantIds: [],
+    initialLatestText: "",
+    previousLatestText: "",
+    hasSeenGenerating: false,
+    stableCount: 0,
+  };
+
+  function createClipboardSalvageMockPage(options: {
+    initialVisible: boolean;
+    visibleAfterHover?: boolean;
+    throwNormalClick?: boolean;
+    throwForceClick?: boolean;
+    copiedText: string;
+  }) {
+    const events: string[] = [];
+    let isButtonVisible = options.initialVisible;
+    let copiedBuffer: string | null = null;
+    let evaluateCallCount = 0;
+
+    const assistantCopyBtn = {
+      count: async () => 1,
+      isVisible: async () => isButtonVisible,
+      scrollIntoViewIfNeeded: async () => {
+        events.push("scrollIntoViewIfNeeded");
+      },
+      click: async (clickOpts?: { force?: boolean }) => {
+        if (clickOpts?.force) {
+          events.push("click:force");
+          if (options.throwForceClick) {
+            throw new Error("Force click blocked");
+          }
+        } else {
+          events.push("click:normal");
+          if (options.throwNormalClick) {
+            throw new Error("Element hidden or obscured");
+          }
+        }
+        copiedBuffer = options.copiedText;
+      },
+      evaluate: async () => {
+        events.push("click:dom-evaluate");
+        copiedBuffer = options.copiedText;
+      },
+    };
+
+    const codeCopyBtn = {
+      count: async () => 0,
+      isVisible: async () => false,
+    };
+
+    const page = {
+      waitForTimeout: async () => {},
+      locator: (selector: string) => ({
+        hover: async () => {
+          events.push(`hover:${selector.startsWith("[data-codex-turn-target") ? "turn" : "response"}`);
+          if (options.visibleAfterHover) {
+            isButtonVisible = true;
+          }
+        },
+        locator: () => ({
+          last: () =>
+            selector.startsWith("[data-codex-response-target")
+              ? codeCopyBtn
+              : assistantCopyBtn,
+        }),
+      }),
+      evaluate: async (_fn: unknown, arg?: unknown) => {
+        evaluateCallCount += 1;
+        // 1. Mark turn/response wrapper
+        if (evaluateCallCount === 1) {
+          events.push("mark");
+          return { marked: true, singleTransportBlock: false };
+        }
+        // 2. Reveal hidden copy button (--actions-opacity / content-visibility)
+        if (
+          arg &&
+          typeof arg === "object" &&
+          "revealToken" in (arg as Record<string, unknown>)
+        ) {
+          events.push("reveal");
+          return true;
+        }
+        // 3. Cleanup trong finally (nhận targetToken string)
+        if (typeof arg === "string") {
+          events.push("cleanup");
+          return undefined;
+        }
+        // 4. Đọc window.__chatgpt_last_copied_code
+        events.push("read");
+        return copiedBuffer;
+      },
+    };
+
+    return { page: page as unknown as Page, events };
+  }
+
+  test("reveal nút Copy bị ẩn (--actions-opacity:0 / content-visibility:hidden) rồi copy thành công và cleanup", async () => {
+    const salvage = new ChatGptClipboardSalvage();
+    const expectedText = "````markdown\n<webResponse>\nXin chào\n</webResponse>\n````";
+    const { page, events } = createClipboardSalvageMockPage({
+      initialVisible: false,
+      visibleAfterHover: false,
+      copiedText: expectedText,
+    });
+
+    const copied = await salvage.extractCopiedResponse(page, sampleBaseline);
+    expect(copied).toBe(expectedText);
+    expect(events).toEqual([
+      "mark",
+      "hover:turn",
+      "reveal",
+      "scrollIntoViewIfNeeded",
+      "click:normal",
+      "read",
+      "cleanup",
+    ]);
+  });
+
+  test("fallback force click và DOM el.click() khi Playwright click bị chặn", async () => {
+    const salvage = new ChatGptClipboardSalvage();
+    const expectedText = "<webResponse>OK</webResponse>";
+    const { page, events } = createClipboardSalvageMockPage({
+      initialVisible: false,
+      throwNormalClick: true,
+      throwForceClick: true,
+      copiedText: expectedText,
+    });
+
+    const copied = await salvage.extractCopiedResponse(page, sampleBaseline);
+    expect(copied).toBe(expectedText);
+    expect(events).toEqual([
+      "mark",
+      "hover:turn",
+      "reveal",
+      "scrollIntoViewIfNeeded",
+      "click:normal",
+      "click:force",
+      "click:dom-evaluate",
+      "read",
+      "cleanup",
+    ]);
+  });
+
+  test("ChatGptBrowserWorker truyền responseSource ('clipboard' / 'dom') qua createResult và xóa WeakMap sau mỗi turn", async () => {
+    class InspectableChatGptWorker extends ChatGptBrowserWorker {
+      public async runExtractAndCreateResult(
+        page: Page,
+        copiedReturn: string | null,
+        domText: string,
+      ): Promise<ChatGptTurnResult> {
+        const salvageMock = {
+          extractCopiedResponse: async () => copiedReturn,
+        };
+        Object.assign(this, { clipboardSalvage: salvageMock });
+
+        const context: BrowserCompletionContext<
+          ChatGptResponseBaseline,
+          ChatGptResponseObservation
+        > = {
+          baseline: sampleBaseline,
+          observation: {
+            text: domText,
+            isGenerating: false,
+            isCompleted: true,
+            hasCopyControl: true,
+            networkInFlight: false,
+            timedOut: false,
+          },
+        };
+        const rawResponse = await this.extractCompletedResponse(page, context, {
+          prompt: "Hi",
+        } as ChatGptBrowserRunOptions);
+        return this.createResult({ rawResponse }, { prompt: "Hi" } as ChatGptBrowserRunOptions, page);
+      }
+
+      public createResultPublic(
+        result: BaseBrowserTurnResult,
+        page?: Page,
+      ): ChatGptTurnResult {
+        return this.createResult(result, undefined, page);
+      }
+    }
+
+    const worker = new InspectableChatGptWorker();
+    const fakePage = {} as Page;
+
+    const clipboardResult = await worker.runExtractAndCreateResult(
+      fakePage,
+      "<webResponse>From clipboard</webResponse>",
+      "<webResponse>From DOM</webResponse>",
+    );
+    expect(clipboardResult.responseSource).toBe("clipboard");
+    expect(worker.createResultPublic({ rawResponse: "next" }, fakePage).responseSource).toBeUndefined();
+
+    const domResult = await worker.runExtractAndCreateResult(
+      fakePage,
+      null,
+      "<webResponse>Only DOM</webResponse>",
+    );
+    expect(domResult.responseSource).toBe("dom");
+  });
+
+  test("WebTurnEngine ghi đúng responseSource ('clipboard') vào ResponseParseDiagnostics thay vì hardcode 'web'", async () => {
+    const adapter = createChatGptAdapter() as ChatGptAdapter;
+    const def = getDefinition(adapter);
+    const recordedSources: Array<string | undefined> = [];
+    const recordSpy = spyOn(responseParseDiagnostics, "record").mockImplementation(
+      (context) => {
+        recordedSources.push(context.source);
+        return null;
+      },
+    );
+
+    try {
+      const worker = (
+        adapter as unknown as {
+          worker: {
+            executeTurn: (
+              page: Page,
+              options: ChatGptBrowserRunOptions,
+            ) => Promise<ChatGptTurnResult>;
+          };
+        }
+      ).worker;
+      worker.executeTurn = async () => ({
+        rawResponse: "````markdown\n<webResponse>\nXin chào từ clipboard\n</webResponse>\n````",
+        conversationId: "9afae1f3-e4f0-83ec-8aca-7c8649cfde1f",
+        responseSource: "clipboard",
+      });
+
+      const ops: Partial<WebRuntimeLifecycleOps> = {
+        resolveDescriptorPath: () => "/tmp/chatgpt-source-diag-descriptor.json",
+        startTurn: async () => ({
+          surfaceId: "surface-default",
+          conversationId: undefined,
+          reused: false,
+          connectorBound: false,
+          connection: {
+            descriptor: {} as never,
+            context: {} as never,
+            page: { url: () => CHATGPT_HOME_URL } as never,
+            browser: { close: async () => {} } as never,
+          },
+        }),
+        heartbeatTurn: async () => {},
+        endTurn: async () => {},
+        closeTurn: async () => {},
+      };
+
+      const engine = new WebTurnEngine(def, undefined, ops);
+      await engine.runTurn(
+        makeParsedRequest(),
+        { headers: new Headers() },
+        () => {},
+      );
+
+      expect(recordedSources).toEqual(["clipboard"]);
+    } finally {
+      recordSpy.mockRestore();
     }
   });
 });

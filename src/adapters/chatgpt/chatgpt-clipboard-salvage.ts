@@ -1,4 +1,4 @@
-import type { Page } from "playwright-core";
+import type { Locator, Page } from "playwright-core";
 import { installInPageClipboardHook } from "../web/browser/in-page-clipboard-hook";
 import {
   normalizeCopiedChatGptSnippet,
@@ -141,12 +141,10 @@ export class ChatGptClipboardSalvage {
 
       if (!markInfo.marked) return null;
 
-      const responseTarget = page.locator(
-        `[data-codex-response-target="${targetToken}"]`,
-      );
-      const turnTarget = page.locator(
-        `[data-codex-turn-target="${targetToken}"]`,
-      );
+      const responseSelector = `[data-codex-response-target="${targetToken}"]`;
+      const turnSelector = `[data-codex-turn-target="${targetToken}"]`;
+      const responseTarget = page.locator(responseSelector);
+      const turnTarget = page.locator(turnSelector);
       const codeCopyBtn = responseTarget
         .locator(CHATGPT_SELECTORS.copyCodeButton)
         .last();
@@ -155,26 +153,36 @@ export class ChatGptClipboardSalvage {
         .last();
 
       let usedCodeCopy = false;
-      let copyButton = undefined;
-      if (
-        markInfo.singleTransportBlock &&
-        (await codeCopyBtn.isVisible().catch(() => false))
-      ) {
-        copyButton = codeCopyBtn;
-        usedCodeCopy = true;
-      } else if (await assistantCopyBtn.isVisible().catch(() => false)) {
-        copyButton = assistantCopyBtn;
+      let copyButton: Locator | null = null;
+      if (markInfo.singleTransportBlock) {
+        copyButton = await this.resolveCopyButton(
+          page,
+          responseTarget,
+          codeCopyBtn,
+          responseSelector,
+          CHATGPT_SELECTORS.copyCodeButton,
+          targetToken,
+        );
+        if (copyButton) {
+          usedCodeCopy = true;
+        }
+      }
+      if (!copyButton) {
+        copyButton = await this.resolveCopyButton(
+          page,
+          turnTarget,
+          assistantCopyBtn,
+          turnSelector,
+          CHATGPT_SELECTORS.copyAssistantMessageButton,
+          targetToken,
+        );
       }
 
       // Nếu không thể copy toàn bộ phản hồi thông thường, fallback sang DOM.
       // Không lấy riêng code block vì sẽ làm mất phần giải thích và định dạng.
       if (!copyButton) return null;
 
-      const clicked = await (async () => {
-        await copyButton.scrollIntoViewIfNeeded({ timeout: 2_000 });
-        await copyButton.click({ timeout: 2_000 });
-        return true;
-      })().catch(() => false);
+      const clicked = await this.clickCopyButton(copyButton);
       if (!clicked) return null;
 
       // Chỉ đọc từ in-page clipboard hook của chính tab này; tuyệt đối không fallback
@@ -205,6 +213,18 @@ export class ChatGptClipboardSalvage {
         .evaluate((token) => {
           const win = window as unknown as Record<string, unknown>;
           win.__codex_suppress_os_clipboard_write = false;
+          for (const el of document.querySelectorAll<HTMLElement>(
+            `[data-codex-reveal-copy="${token}"]`,
+          )) {
+            const prevStyle = el.getAttribute("data-codex-prev-style") ?? "";
+            if (prevStyle) {
+              el.setAttribute("style", prevStyle);
+            } else {
+              el.removeAttribute("style");
+            }
+            el.removeAttribute("data-codex-prev-style");
+            el.removeAttribute("data-codex-reveal-copy");
+          }
           document
             .querySelector(`[data-codex-response-target="${token}"]`)
             ?.removeAttribute("data-codex-response-target");
@@ -213,6 +233,102 @@ export class ChatGptClipboardSalvage {
             ?.removeAttribute("data-codex-turn-target");
         }, targetToken)
         .catch(() => {});
+    }
+  }
+
+  private async resolveCopyButton(
+    page: Page,
+    containerLocator: Locator,
+    buttonLocator: Locator,
+    containerSelector: string,
+    buttonSelector: string,
+    token: string,
+  ): Promise<Locator | null> {
+    const count = await buttonLocator.count().catch(() => 0);
+    if (count <= 0) return null;
+
+    if (await buttonLocator.isVisible().catch(() => false)) {
+      return buttonLocator;
+    }
+
+    // Thử hover vào container để ChatGPT tự mở thanh actions (--actions-opacity: 1).
+    await containerLocator.hover({ force: true, timeout: 1_500 }).catch(() => {});
+    if (await buttonLocator.isVisible().catch(() => false)) {
+      return buttonLocator;
+    }
+
+    // ChatGPT ẩn nút Copy bằng `[@container_style(--actions-opacity:0)]:[content-visibility:hidden]`
+    // khi không hover hoặc trong tab nền. Ép hiện tạm thời trên DOM của riêng turn này (không bringToFront).
+    const revealed = await page
+      .evaluate(
+        ({ containerSel, buttonSel, revealToken }) => {
+          const container = document.querySelector<HTMLElement>(containerSel);
+          if (!container) return false;
+          const buttons = Array.from(
+            container.querySelectorAll<HTMLElement>(buttonSel),
+          );
+          const targetBtn = buttons[buttons.length - 1];
+          if (!targetBtn) return false;
+
+          const saveStyle = (el: HTMLElement) => {
+            if (!el.hasAttribute("data-codex-reveal-copy")) {
+              el.setAttribute(
+                "data-codex-prev-style",
+                el.getAttribute("style") ?? "",
+              );
+              el.setAttribute("data-codex-reveal-copy", revealToken);
+            }
+          };
+
+          let current: HTMLElement | null = targetBtn;
+          while (current) {
+            saveStyle(current);
+            current.style.setProperty("--actions-opacity", "1", "important");
+            if (current === container) break;
+            current = current.parentElement;
+          }
+
+          saveStyle(targetBtn);
+          targetBtn.style.setProperty("content-visibility", "visible", "important");
+          targetBtn.style.setProperty("opacity", "1", "important");
+          targetBtn.style.setProperty("pointer-events", "auto", "important");
+          targetBtn.style.setProperty("visibility", "visible", "important");
+          return true;
+        },
+        {
+          containerSel: containerSelector,
+          buttonSel: buttonSelector,
+          revealToken: token,
+        },
+      )
+      .catch(() => false);
+
+    return revealed ? buttonLocator : null;
+  }
+
+  private async clickCopyButton(copyButton: Locator): Promise<boolean> {
+    try {
+      await copyButton.scrollIntoViewIfNeeded({ timeout: 2_000 });
+      await copyButton.click({ timeout: 2_000 });
+      return true;
+    } catch {
+      // Fallback khi nút bị che khuất hoặc hit-test Playwright thất bại ở tab nền
+    }
+
+    try {
+      await copyButton.click({ force: true, timeout: 1_500 });
+      return true;
+    } catch {
+      // Fallback cuối cùng gọi DOM click trực tiếp trên element
+    }
+
+    try {
+      await copyButton.evaluate((el) => {
+        (el as HTMLElement).click();
+      });
+      return true;
+    } catch {
+      return false;
     }
   }
 }
