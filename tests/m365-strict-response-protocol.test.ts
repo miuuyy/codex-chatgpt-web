@@ -931,4 +931,61 @@ describe("real-world commentary and split-envelope cases", () => {
       expect(result.content).toBe("Đây là câu trả lời duy nhất.");
     }
   });
+
+  test("từ chối MULTIPLE_RESPONSE_ENVELOPES khi khối đầu chứa heading/bảng báo cáo từng phần tách đôi với tool call (turn-009)", () => {
+    const raw = [
+      "```",
+      "<webResponse>",
+      "## 2. Quy mô và chất lượng cấu trúc",
+      "",
+      "| Hạng mục | Số lượng |",
+      "|---|---:|",
+      "| Backend `src/` | 210 files |",
+      "</webResponse>",
+      "```",
+      "",
+      "```",
+      "<webResponse>",
+      '<tool_call>{"name":"exec_command","arguments":{"cmd":"git status"}}</tool_call>',
+      "</webResponse>",
+      "```",
+    ].join("\n");
+
+    const result = parseStrictWebResponse(raw);
+    expect(result.kind).toBe("protocol_error");
+    if (result.kind === "protocol_error") {
+      expect(result.code).toBe("MULTIPLE_RESPONSE_ENVELOPES");
+    }
+  });
+
+  test("từ chối MIXED_TOOL_AND_TEXT_CONTENT khi commentary trước tool call là báo cáo heading/bảng hoặc vượt 800 ký tự", () => {
+    const withHeading = [
+      "````markdown",
+      "<webResponse>",
+      "## 1. Kết quả kiểm tra",
+      "Đã đọc xong cấu trúc.",
+      '<tool_call>{"name":"exec_command","arguments":{"cmd":"git status"}}</tool_call>',
+      "</webResponse>",
+      "````",
+    ].join("\n");
+    const headingRes = parseStrictWebResponse(withHeading);
+    expect(headingRes.kind).toBe("protocol_error");
+    if (headingRes.kind === "protocol_error") {
+      expect(headingRes.code).toBe("MIXED_TOOL_AND_TEXT_CONTENT");
+    }
+
+    const tooLong = [
+      "````markdown",
+      "<webResponse>",
+      "A".repeat(850),
+      '<tool_call>{"name":"exec_command","arguments":{"cmd":"git status"}}</tool_call>',
+      "</webResponse>",
+      "````",
+    ].join("\n");
+    const longRes = parseStrictWebResponse(tooLong);
+    expect(longRes.kind).toBe("protocol_error");
+    if (longRes.kind === "protocol_error") {
+      expect(longRes.code).toBe("MIXED_TOOL_AND_TEXT_CONTENT");
+    }
+  });
 });

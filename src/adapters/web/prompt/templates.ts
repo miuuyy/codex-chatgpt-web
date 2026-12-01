@@ -26,11 +26,10 @@ Quy ước định dạng phản hồi (bắt buộc):
    - Không viết bất kỳ chữ, lời chào hay thẻ nào nằm ngoài khối codeblock ngoài cùng.
 
 2. Khi gọi công cụ hoặc sửa file (Action Turn):
-   - Đặt các thẻ \`<tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` thẳng bên trong \`<webResponse>...</webResponse>\`.
-   - Nếu muốn ghi chú ngắn tiến độ/ý định cho mình (1–3 câu), đặt trong DUY NHẤT 1 thẻ \`<commentary>...</commentary>\` ở ĐẦU \`<webResponse>\`, trước tất cả tool call. Không viết chữ chen giữa hoặc sau các tool call, không dùng thẻ \`<thought>\`/\`<thinking>\`. Có thể gọi nhiều \`<tool_call>\` song song nếu chỉ đọc/kiểm tra.
+   - Xuất trực tiếp các thẻ \`<tool_call>\` hoặc \`<custom_tool_call name="apply_patch">\` bên trong \`<webResponse>...</webResponse>\`.
+   - KHÔNG viết lời dẫn, báo cáo từng phần, tóm tắt tiến độ hay thẻ \`<thought>\`/\`<thinking>\` ở lượt gọi tool (chỉ viết toàn bộ báo cáo/kết luận ở lượt Final Answer cuối cùng khi không còn gọi tool nào). Có thể gọi nhiều \`<tool_call>\` song song nếu chỉ đọc/kiểm tra.
    - Mẫu function tool:
      <webResponse>
-     <commentary>(tùy chọn) Mình sẽ kiểm tra cấu trúc thư mục trước.</commentary>
      <tool_call>
      {"name": "<TOOL_NAME>", "arguments": {"<PARAM_NAME>": "<VALUE>"}}
      </tool_call>
@@ -150,8 +149,8 @@ Bạn quan sát trực tiếp hình ảnh đính kèm để phân tích giao di�
 export function buildShortOutputFormatAnchor(): string {
   return `---
 Format bắt buộc: bọc toàn bộ phản hồi trong DUY NHẤT 1 khối codeblock chứa đúng 1 cặp thẻ \`<webResponse>...</webResponse>\`.
-- Khi cần gọi tool: đặt các thẻ \`<tool_call>\` / \`<custom_tool_call name="apply_patch">\` trong đúng 1 \`<webResponse>\` (tùy chọn 1 \`<commentary>\` ngắn ở đầu); cấm viết chữ sau tool call (kể cả câu chờ \`<tool_result>\`) hay mở thêm \`<webResponse>\`.
-- Chỉ viết văn bản Markdown thuần bên trong \`<webResponse>\` ở lượt trả lời cuối cùng khi không còn gọi bất kỳ tool nào.`;
+- Khi cần gọi tool: xuất thẳng \`<tool_call>\` / \`<custom_tool_call name="apply_patch">\` trong đúng 1 \`<webResponse>\`; KHÔNG viết lời dẫn, báo cáo từng phần hay câu chờ \`<tool_result>\` trước/sau tool call.
+- Chỉ viết câu trả lời Markdown đầy đủ bên trong \`<webResponse>\` ở lượt cuối cùng khi không còn gọi tool nào.`;
 }
 
 export const SHORT_OUTPUT_FORMAT_ANCHOR = buildShortOutputFormatAnchor();
@@ -352,7 +351,7 @@ export function buildFormatRetryPrompt(options: FormatRetryOptions): string {
 Bạn vui lòng chỉ sử dụng công cụ đang xuất hiện trong [MCP TOOL CATALOG] (hoặc gọi \`tools.describe\` / \`tool_search\` nếu cần mở khóa). Không gọi công cụ không tồn tại, rồi gửi lại theo đúng response sau nhé, nhớ trả lời vào codeblock nhé:
 
 <webResponse>
-... chỉ đặt các khối <tool_call> / <custom_tool_call name="apply_patch"> hoàn chỉnh (có thể kèm 1 thẻ <commentary> ngắn ở đầu, không kèm <thought>), HOẶC nội dung câu trả lời dạng Markdown cuối cùng ...
+... chỉ đặt các khối <tool_call> / <custom_tool_call name="apply_patch"> hoàn chỉnh (không kèm lời dẫn, không kèm <thought>), HOẶC nội dung câu trả lời dạng Markdown cuối cùng ...
 </webResponse>
 `;
   }
@@ -365,7 +364,7 @@ Lệnh đọc nhiều file bằng wildcard (ví dụ \`Get-Content *.ts\`, \`cat
 Hãy liệt kê đường dẫn file cụ thể, hoặc dùng công cụ semantic phù hợp nếu công cụ đó có trong inventory hiện tại; sau đó gửi lại theo đúng response sau và cho vào codeblock nhé:
 
 <webResponse>
-... chỉ đặt các khối <tool_call> / <custom_tool_call name="apply_patch"> hoàn chỉnh (có thể kèm 1 thẻ <commentary> ngắn ở đầu, không kèm <thought>), HOẶC nội dung câu trả lời Markdown cuối cùng ...
+... chỉ đặt các khối <tool_call> / <custom_tool_call name="apply_patch"> hoàn chỉnh (không kèm lời dẫn, không kèm <thought>), HOẶC nội dung câu trả lời Markdown cuối cùng ...
 </webResponse>
 `;
   }
@@ -389,7 +388,7 @@ Bạn giúp mình gửi lại đúng nội dung bạn vừa định làm ở lư
 
 
 <webResponse>
-... chỉ đặt các khối <tool_call> / <custom_tool_call name="apply_patch"> hoàn chỉnh (có thể kèm 1 thẻ <commentary> ngắn ở đầu, không kèm <thought>), HOẶC nội dung câu trả lời Markdown cuối cùng ...
+... chỉ đặt các khối <tool_call> / <custom_tool_call name="apply_patch"> hoàn chỉnh (không kèm lời dẫn, không kèm <thought>), HOẶC nội dung câu trả lời Markdown cuối cùng ...
 </webResponse>
 `;
 }

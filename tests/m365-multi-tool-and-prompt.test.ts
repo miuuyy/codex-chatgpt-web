@@ -20,9 +20,9 @@ describe("M365 Prompt Simplification & Parallel Tool Calls Tests", () => {
     expect(UNIFIED_TOOL_PROTOCOL).not.toContain("[Suy luận nội tâm");
     expect(UNIFIED_TOOL_PROTOCOL).toContain("<thought>");
 
-    // Commentary được phép nhưng chỉ trong 1 thẻ <commentary> ở đầu, không chen giữa/sau tool call
-    expect(UNIFIED_TOOL_PROTOCOL).toContain("<commentary>");
-    expect(UNIFIED_TOOL_PROTOCOL).toContain("Không viết chữ chen giữa hoặc sau các tool call");
+    // Không khuyến khích <commentary> ở Action Turn; chỉ cho phép xuất báo cáo ở Final Answer
+    expect(UNIFIED_TOOL_PROTOCOL).not.toContain("<commentary>");
+    expect(UNIFIED_TOOL_PROTOCOL).toContain("KHÔNG viết lời dẫn, báo cáo từng phần");
 
     // Hỗ trợ gọi nhiều tool đồng thời
     expect(UNIFIED_TOOL_PROTOCOL).toContain("nhiều `<tool_call>` song song");

@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **140** | Gỡ khuyến khích `<commentary>` khỏi prompt và chặn viết báo cáo từng phần chung với tool call (`rp_5260be79`) | `web`, `prompt`, `protocol` | ⏳ Chờ User Test & Confirm | [140-stop-encouraging-commentary-and-reject-report-mixed-tool-turn.md](./140-stop-encouraging-commentary-and-reject-report-mixed-tool-turn.md) |
 | **139** | Vá 4 lỗi CI blocker trước khi merge vào `main` (`buttonLocator.count`, ngưỡng Turn 2+, `cross-spawn`) | `chatgpt`, `web`, `launcher`, `ci/cd` | ⏳ Chờ User Test & Confirm | [139-pre-merge-ci-blockers-clipboard-count-prompt-limit-cross-spawn.md](./139-pre-merge-ci-blockers-clipboard-count-prompt-limit-cross-spawn.md) |
 | **138** | Cho phép cấu hình giới hạn lưu trữ Diagnostics Log (`diagnostics-settings.json`) & gom nhóm `Monitoring` (`Usage`, `Performance`, `Diagnostics`) | `web`, `diagnostics`, `launcher`, `electron` | ⏳ Chờ User Test & Confirm | [138-diagnostics-settings-and-turn-logs-menu.md](./138-diagnostics-settings-and-turn-logs-menu.md) |
 | **137** | Mở rộng Response Parse Diagnostics thành Unified Turn Diagnostics có `category` (`browser`, `quota`, `loop_guard`, `bridge`) | `web`, `diagnostics`, `launcher`, `electron` | ⏳ Chờ User Test & Confirm | [137-unified-turn-diagnostics-categories.md](./137-unified-turn-diagnostics-categories.md) |

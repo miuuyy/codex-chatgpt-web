@@ -611,13 +611,33 @@ function findFirstLineStartToolFrameOutsideMarkdownCode(content: string): number
   return -1;
 }
 
+const MAX_SALVAGE_COMMENTARY_LENGTH = 800;
+const COMMENTARY_HEADING_REGEX = /^\s*#{1,6}\s+\S/m;
+const COMMENTARY_TABLE_REGEX = /^\s*\|.+\|\s*\r?\n\s*\|[\s:|-]+\|/m;
+
+function isReportLikeCommentary(text: string): boolean {
+  const unwrapped = unwrapCommentary(text);
+  if (!unwrapped) return false;
+  if (unwrapped.length > MAX_SALVAGE_COMMENTARY_LENGTH) return true;
+  const plain = stripMarkdownCode(unwrapped);
+  return (
+    COMMENTARY_HEADING_REGEX.test(plain) ||
+    COMMENTARY_TABLE_REGEX.test(plain)
+  );
+}
+
+/**
+ * Gỡ bỏ commentary thừa nếu không hợp lệ
+ * (trích từ real-world): giữ cơ chế cứu hộ thụ động cho lời dẫn ngắn (<= 600 ký tự, không heading/bảng)
+ * và từ chối báo cáo từng phần lẫn với tool call.
+ */
 /**
  * Gộp trường hợp model tách phản hồi thành nhiều khối `<webResponse>` liên tiếp
- * (thường: khối đầu là commentary chữ thuần, khối cuối là tool call).
+ * (thường: khối đầu là commentary chữ thuần ngắn gọn, khối cuối là tool call).
  *
  * Chỉ gộp khi:
  * - Giữa/quanh các khối chỉ có whitespace hoặc dòng fence markdown.
- * - Mọi khối trừ khối cuối không chứa control marker ngoài code span (tức chỉ là chữ).
+ * - Mọi khối trừ khối cuối không chứa control marker ngoài code span và không phải báo cáo từng phần (heading/bảng/quá dài).
  * Trả về `null` để giữ nguyên hành vi strict cũ khi không thỏa điều kiện.
  */
 function mergeSplitResponseEnvelopes(rawResponse: string): string | null {
@@ -638,6 +658,7 @@ function mergeSplitResponseEnvelopes(rawResponse: string): string | null {
     text => detectReservedControlMarkers(stripMarkdownCode(text)).length > 0,
   );
   if (hasControlInLeading) return null;
+  if (leadingTexts.some(text => isReportLikeCommentary(text))) return null;
 
   return [
     "````markdown",
@@ -902,6 +923,13 @@ export function parseStrictWebResponse(rawResponse: string): StrictWebResponseRe
           rawResponse,
           "MIXED_TOOL_AND_TEXT_CONTENT",
           "Commentary trước tool call chứa control frame/tool syntax không đúng chuẩn; hủy toàn bộ atomic batch."
+        );
+      }
+      if (isReportLikeCommentary(leading)) {
+        return protocolError(
+          rawResponse,
+          "MIXED_TOOL_AND_TEXT_CONTENT",
+          "Không được viết báo cáo từng phần (heading/bảng/đoạn dài) chung với tool call; hãy chỉ xuất <tool_call> gọn hoặc để toàn bộ báo cáo ở lượt final answer cuối cùng."
         );
       }
       commentary = unwrapCommentary(leading) || undefined;
