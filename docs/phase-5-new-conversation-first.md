@@ -1,7 +1,7 @@
 # Phase 5 — New Conversation First Performance Architecture
 
 Ngày thiết kế: 2026-11-30.
-Trạng thái: PROPOSED — chưa triển khai.
+Trạng thái: IN PROGRESS — Phase 5.0–5.2 đã triển khai và nghiệm thu live trên ChatGPT (commit `c6033d4`); tiếp tục mở rộng benchmark đa adapter & Phase 5.3+.
 
 ## 1. Mục tiêu
 
@@ -434,6 +434,18 @@ baseline, thiếu trace hoặc chỉ có sample nhỏ.
 - Giữ cold fallback và worker validation.
 - Regression cho speech/image và mixed modality.
 
+**Tiến độ ngày 2026-12-01:**
+
+- Đã nối `acquisitionKind` (`cold` / `fresh_pool` / `retained`), `conversationIntent` (`new` / `resume` / `unknown`), `preloadedTabs` và `freshPool.hitRate` xuyên suốt `TurnTabManager` → `BrowserControlServer` → `PerformanceStore` → `TurnTraceRecorder` → `scripts/performance-benchmark.ts` & `PerformanceSurface.tsx` (commit `c6033d4`).
+- Đã vá `#141` (`TurnTraceRecorder.recordEarlyTermination` ghi trace khi abort ở pha acquire cho `B06`) và `#142` (vòng chờ SPA hydration `pollTimeoutMs: 10_000` / `250ms` trong `fresh-surface-readiness.cjs` + tách `guardInPageNavigation` trong `fresh-surface-prewarm.cjs` + log `browser.fresh_prewarm_ready` / `browser.fresh_prewarm_failed`).
+- Kết quả nghiệm thu live trên ChatGPT (`chatgpt/gpt-6.2`) qua `/windows-codex-cli-test`:
+  - **Chế độ mặc định (Flag OFF):** 4/4 case `B02B`, `B03`, `B05` (waves 2 & 4), `B06` (cancellation) đều `valid: true`; không có race/dropped tab.
+  - **Chế độ thử nghiệm (`CODEX_WEB_GPT_FRESH_POOL=1`):**
+    - Kịch bản 2 lượt cách nhau 12s: `preloadedTabs = 1` ổn định xuyên suốt 12s; Turn 2 hit `fresh_pool`, `acquireMs` giảm từ `2041.42 ms` xuống `22.77 ms` (`totalMs` `22.56s → 17.02s`), Turn Trace ghi đúng `meta.acquisitionKind: "fresh_pool"`.
+    - `B02B --count 3`: `valid: true` (`1` `fresh_pool` hit `acquireMs = 14.05 ms`, `2` `cold` fallbacks do khoảng nghỉ mặc định ngắn).
+    - `B05 --count 1` (concurrent waves 2 & 4): `valid: true` (`2` `fresh_pool` với `medianAcquireMs = 64.82 ms`, `medianComposerReadyMs = 49.65 ms`, `medianTotalMs = 19.10s`; `4` `cold` với `medianAcquireMs = 1914.06 ms`, `medianComposerReadyMs = 3077.29 ms`, `medianTotalMs = 23.92s`).
+- Chưa test live `CODEX_WEB_GPT_FRESH_POOL=1` cho Gemini, AI Studio và M365; feature flag vẫn giữ mặc định OFF.
+
 ### Phase 5.3 — Resource policy
 
 - Benchmark pool ON/OFF trong điều kiện retention không đổi.
@@ -499,3 +511,38 @@ của resume sau eviction hoặc baseline live trên cả bốn adapter.
 Thiết kế chưa thay đổi source code, configuration hoặc runtime.
 Các thông số candidate, lease contract và rollout policy cần được
 xác minh trong Phase 5.0 trước khi triển khai.
+
+## 16. Checklist tiếp tục (Handoff sang máy khác)
+
+- **Nhánh làm việc:** `feature/performance-metrics` (mốc code đã nghiệm thu từ commit `c6033d4`, `CODEX_WEB_GPT_FRESH_POOL` giữ mặc định OFF).
+- **Lưu ý môi trường Windows:** Khi chạy `bun test ./tests` và `bun run launcher:test` ở máy chưa bật Developer Mode sẽ có 4 lỗi symlink `EPERM` đặc thù hệ điều hành (`tests/codex-route.test.ts` ×2, `tests/skills-bridge.test.ts`, `launcher/tests/runtime-host.test.cjs`); ngoài ra 0 lỗi logic.
+
+### Việc cần làm tiếp theo
+
+- [ ] **Merge nhánh `feature/performance-metrics` vào `main`:** Đã pass typecheck, architecture integrity (`0` cycles), builds, unit tests và 4/4 live benchmark Flag OFF trên ChatGPT. Nếu muốn merge ngay ở máy công ty hoặc máy nhà, kiểm tra `git pull --rebase` trước khi merge.
+- [ ] **Mở rộng `scripts/performance-benchmark.ts` hỗ trợ đa adapter:** Thêm CLI flags `--provider chatgpt|gemini|ai-studio|m365`, `--model <model-id>`, và `--gap-seconds <n>` (khoảng nghỉ giữa các lượt `B02B` để prewarm kịp hoàn tất), thay hardcode `MODEL` và `"chatgpt"` trong `buildCodexArgs()` / `evaluateRecording()`, kèm unit test trong `tests/performance-benchmark.test.ts`.
+- [ ] **Kiểm thử live `CODEX_WEB_GPT_FRESH_POOL=1` trên 3 adapter còn lại (Gemini, AI Studio, M365):**
+  - Chú ý đặc thù từng provider: AI Studio có reopen cooldown `3s` và BotGuard; M365 có `maxSurfaces = 3` rất chật nên cần theo dõi capacity eviction.
+  - Theo dõi log `browser.fresh_prewarm_ready` / `browser.fresh_prewarm_failed` và cập nhật selector `FRESH_TEXT_TARGETS` / `inspectFreshTextSurface` trong `launcher/electron/browser/fresh-surface-readiness.cjs` nếu DOM thực tế khác giả định.
+  - Kiểm tra thêm AI Studio Speech/TTS & Gemini Image không bị ảnh hưởng regression.
+- [ ] **Triển khai Phase 5.3 (Resource policy & tự động hóa thay vì thêm UI toggle):**
+  - Thử nghiệm giảm `Retained TTL` / `Assistant retained limit` / `Warm grace` tách riêng khỏi pool để cân bằng RAM.
+  - Thêm cơ chế backoff tự động khi một provider/profile liên tục fail readiness và guard RAM trước khi cân nhắc bật mặc định.
+  - Chưa đưa `CODEX_WEB_GPT_FRESH_POOL` lên Settings UI trước khi xong Phase 5.3–5.5 (nếu cần expose sau này thì nối vào `FreshSurfacePool.setEnabled(boolean)` trong `launcher/electron/browser/fresh-surface-pool.cjs`).
+- [ ] **Hoàn tất Phase 5.4–5.5 & chốt tài liệu:** Xác minh `/new` lifecycle cho Assistant/CLI, cập nhật trạng thái `✅ Đã Confirm` trong `docs/troubleshooting/README.md` cho các mục `129`–`142` sau khi nghiệm thu ổn định.
+
+### Lệnh nhanh để test ở máy nhà (PowerShell)
+
+Bật `CODEX_WEB_GPT_FRESH_POOL=1` trên Electron Launcher để kiểm chứng đa adapter:
+
+```powershell
+$env:CODEX_WEB_TURN_TRACE = "1"
+$env:CODEX_WEB_GPT_FRESH_POOL = "1"
+bun run launcher
+```
+
+Sau khi Launcher sẵn sàng (`/healthz` ok), có thể test tay bằng Codex CLI (`--ephemeral` cách nhau ~10–12 giây cho `-m gemini/...`, `-m ai-studio/...`, `-m m365-copilot/...`) hoặc mở tab **Monitoring → Performance → Start recording** để xem `Fresh pool tabs`, cột `Allocation` (`fresh_pool`) và `meta.acquisitionKind` trong `C:\Users\<user>\.codex-m365-copilot\diagnostics\turn-traces\`.
+
+Câu nhắc nhanh để tiếp tục với AI ở máy nhà:
+
+> *"Đọc mục 16 trong `docs/phase-5-new-conversation-first.md` và tiếp tục triển khai các mục TODO còn lại trên nhánh `feature/performance-metrics`."*
