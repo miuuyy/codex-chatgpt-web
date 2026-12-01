@@ -229,4 +229,69 @@ describe("ResponseParseDiagnostics & ResponseParseLogStore", () => {
     expect(records[0].errorCode).toBe("EMPTY_RESPONSE");
     expect(records[0].traceId).toBe("req-empty");
   });
+
+  test("ResponseParseDiagnostics.parseJsonSchema() ghi log đầy đủ cho cả JSON hợp lệ và lỗi schema", () => {
+    const dir = makeTempDir();
+    const filePath = join(dir, "json-schema-parse.jsonl");
+    const store = new ResponseParseLogStore({ filePath });
+    const diagnostics = new ResponseParseDiagnostics(store);
+
+    const outputFormat = {
+      type: "json_schema" as const,
+      name: "codex_output_schema",
+      strict: true,
+      schema: {
+        type: "object",
+        properties: {
+          title: { type: "string", minLength: 1, maxLength: 60 },
+          description: { type: "string", minLength: 1 },
+        },
+        required: ["title", "description"],
+        additionalProperties: false,
+      },
+    };
+
+    const valid = diagnostics.parseJsonSchema(
+      '{"title":"Xin chào","description":"Mô tả ngắn"}',
+      outputFormat,
+      {
+        providerId: "chatgpt",
+        traceId: "trace-json-ok",
+        attempt: 1,
+        source: "web",
+      },
+    );
+    expect(valid.kind).toBe("final_answer");
+
+    const invalidJsonPayload = "title: Phản hồi lời chào\ndescription: YAML không hợp lệ";
+    const invalid = diagnostics.parseJsonSchema(
+      invalidJsonPayload,
+      outputFormat,
+      {
+        providerId: "chatgpt",
+        traceId: "trace-json-err",
+        traceFilePath: "/tmp/turn-json-err.json",
+        attempt: 1,
+        source: "web",
+        extractedResponse: invalidJsonPayload,
+        normalizedResponse: invalidJsonPayload,
+      },
+    );
+    expect(invalid.kind).toBe("protocol_error");
+    if (invalid.kind === "protocol_error") {
+      expect(invalid.code).toBe("INVALID_JSON_SCHEMA_OUTPUT");
+    }
+
+    const records = store.snapshot().records;
+    expect(records.length).toBe(2);
+    expect(records[0].traceId).toBe("trace-json-err");
+    expect(records[0].errorCode).toBe("INVALID_JSON_SCHEMA_OUTPUT");
+    expect(records[0].rawResponse).toBe(invalidJsonPayload);
+    expect(records[0].extractedResponse).toBe(invalidJsonPayload);
+    expect(records[0].normalizedResponse).toBe(invalidJsonPayload);
+    expect(records[0].traceFilePath).toBe("/tmp/turn-json-err.json");
+    expect(records[0].parserDurationMs).toBeGreaterThanOrEqual(0);
+    expect(records[1].traceId).toBe("trace-json-ok");
+    expect(records[1].rawResponse).toBeUndefined();
+  });
 });

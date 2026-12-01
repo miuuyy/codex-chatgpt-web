@@ -1,3 +1,5 @@
+import type { CodexJsonSchemaOutputFormat } from "../../../types";
+import { parseAndValidateJsonSchemaResponse } from "../protocol/json-schema-response";
 import {
   parseStrictWebResponse,
   type StrictWebResponseResult,
@@ -42,6 +44,27 @@ export class ResponseParseDiagnostics {
     } catch {
       // Non-fatal: diagnostic logging must never break turn execution
     }
+
+    return result;
+  }
+
+  public parseJsonSchema(
+    rawResponse: string,
+    outputFormat: CodexJsonSchemaOutputFormat,
+    context: Omit<ResponseParseLogContext, "parserDurationMs">,
+  ): StrictWebResponseResult {
+    const start = performance.now();
+    const result = parseAndValidateJsonSchemaResponse(rawResponse, outputFormat);
+    const parserDurationMs = Math.round((performance.now() - start) * 100) / 100;
+
+    this.record(
+      {
+        ...context,
+        normalizedResponse: context.normalizedResponse ?? rawResponse,
+        parserDurationMs,
+      },
+      result,
+    );
 
     return result;
   }

@@ -47,12 +47,12 @@ import {
 } from "./prompt";
 import {
   hasStandaloneProposedPlanTag,
+  parseStrictWebResponse,
   stripStandaloneProposedPlanTags,
   type StrictWebResponseResult,
   type StrictWebToolCall,
 } from "./protocol/strict-response-parser";
 import { responseParseDiagnostics } from "./diagnostics";
-import { parseAndValidateJsonSchemaResponse } from "./protocol/json-schema-response";
 import { validateWebProtocolResponse } from "./protocol/validate-response";
 import { runWebProtocolRetry } from "./protocol/retry-response";
 import { emitWebProtocolResponse } from "./protocol/emit-response";
@@ -597,10 +597,22 @@ export class WebTurnEngine {
                   ? this.definition.response.sanitizeRawResponse(result.rawResponse)
                   : result.rawResponse;
 
+                const parseDiagContext = {
+                  providerId: this.definition.id,
+                  traceId: turnTraceId,
+                  traceFilePath: traceSession?.getFilePath(),
+                  conversationId: activeConversationId,
+                  attempt: describeRound * (maxRetries + 1) + attempt + 1,
+                  source: "web" as const,
+                  extractedResponse: rawWebResponseForTrace,
+                  normalizedResponse: lastRaw,
+                };
+
                 if (structuredOutputFormat) {
-                  const jsonResult = parseAndValidateJsonSchemaResponse(
+                  const jsonResult = responseParseDiagnostics.parseJsonSchema(
                     lastRaw,
                     structuredOutputFormat,
+                    parseDiagContext,
                   );
                   traceSession?.recordAttemptOutcome({
                     rawWebResponse: rawWebResponseForTrace,
@@ -610,17 +622,11 @@ export class WebTurnEngine {
                   return jsonResult;
                 }
 
+                const parseStart = performance.now();
                 let parsedProtocol: StrictWebResponseResult =
-                  responseParseDiagnostics.parseStrict(lastRaw, {
-                    providerId: this.definition.id,
-                    traceId: turnTraceId,
-                    traceFilePath: traceSession?.getFilePath(),
-                    conversationId: activeConversationId,
-                    attempt: describeRound * (maxRetries + 1) + attempt + 1,
-                    source: "web",
-                    extractedResponse: rawWebResponseForTrace,
-                    normalizedResponse: lastRaw,
-                  });
+                  parseStrictWebResponse(lastRaw);
+                const parserDurationMs =
+                  Math.round((performance.now() - parseStart) * 100) / 100;
 
                 if (
                   parsedProtocol.kind === "protocol_error" &&
@@ -661,6 +667,10 @@ export class WebTurnEngine {
                           "Đã đạt giới hạn số lần gọi tools.describe trong lượt này. Hãy gọi trực tiếp tool thực thi hoặc xuất câu trả lời cuối cùng.",
                         rawResponse: lastRaw,
                       };
+                      responseParseDiagnostics.record(
+                        { ...parseDiagContext, parserDurationMs },
+                        limitError,
+                      );
                       traceSession?.recordAttemptOutcome({
                         rawWebResponse: rawWebResponseForTrace,
                         sanitizedWebResponse: lastRaw,
@@ -671,6 +681,10 @@ export class WebTurnEngine {
 
                     pendingDescribeCalls = describeCalls;
                     pendingExternalCallsCount = parsedProtocol.calls.length - describeCalls.length;
+                    responseParseDiagnostics.record(
+                      { ...parseDiagContext, parserDurationMs },
+                      parsedProtocol,
+                    );
                     traceSession?.recordAttemptOutcome({
                       rawWebResponse: rawWebResponseForTrace,
                       sanitizedWebResponse: lastRaw,
@@ -725,6 +739,10 @@ export class WebTurnEngine {
                   lastFailedToolName = undefined;
                   lastProtocolError = undefined;
                 }
+                responseParseDiagnostics.record(
+                  { ...parseDiagContext, parserDurationMs },
+                  validatedResult,
+                );
                 traceSession?.recordAttemptOutcome({
                   rawWebResponse: rawWebResponseForTrace,
                   sanitizedWebResponse: lastRaw,

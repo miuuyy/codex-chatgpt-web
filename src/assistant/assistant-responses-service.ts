@@ -9,7 +9,6 @@ import {
   isStructuredJsonOutputTurn,
   isToolResultError,
 } from "../adapters/web/prompt/compiler";
-import { parseAndValidateJsonSchemaResponse } from "../adapters/web/protocol/json-schema-response";
 import type { StrictWebToolCall } from "../adapters/web/protocol/strict-response-parser";
 import { validateWebProtocolResponse } from "../adapters/web/protocol/validate-response";
 import {
@@ -622,9 +621,18 @@ export class AssistantResponsesService {
         attemptOutputs.push(turnResult.rawResponse);
 
         if (structuredFormat) {
-          const jsonRes = parseAndValidateJsonSchemaResponse(
+          const jsonRes = responseParseDiagnostics.parseJsonSchema(
             turnResult.rawResponse,
             structuredFormat,
+            {
+              providerId: effectiveProviderId,
+              traceId: requestId,
+              conversationId: activeConversationId,
+              attempt: formatRetryCount + 1,
+              source: "assistant",
+              extractedResponse: turnResult.rawResponse,
+              normalizedResponse: turnResult.rawResponse,
+            },
           );
           if (jsonRes.kind === "protocol_error") {
             if (formatRetryCount < MAX_FORMAT_RETRIES) {
@@ -668,6 +676,18 @@ export class AssistantResponsesService {
             parsed.context.tools || [],
           );
           if (validated.kind === "protocol_error") {
+            responseParseDiagnostics.record(
+              {
+                providerId: effectiveProviderId,
+                traceId: requestId,
+                conversationId: activeConversationId,
+                attempt: formatRetryCount + 1,
+                source: "assistant",
+                extractedResponse: turnResult.rawResponse,
+                normalizedResponse: turnResult.rawResponse,
+              },
+              validated,
+            );
             if (!streamGate?.hasStreamedText() && formatRetryCount < MAX_FORMAT_RETRIES) {
               formatRetryCount += 1;
               const failedName = parsedResp.calls[0]?.name;
