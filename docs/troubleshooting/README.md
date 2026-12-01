@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **144** | Subframe redirect (`will-redirect` không check `isMainFrame`) làm `guardNavigation` hủy nhầm prewarm AI Studio vì `unexpected-navigation` | `launcher`, `performance`, `ai-studio` | ⏳ Chờ User Test & Confirm | [144-fresh-prewarm-subframe-redirect-false-invalidation.md](./144-fresh-prewarm-subframe-redirect-false-invalidation.md) |
 | **143** | Mở rộng Fresh Pool Readiness đa adapter, `FreshPrewarmPolicy` (Backoff + RAM Guard), Benchmark multi-adapter & Scoped Retained Release | `launcher`, `performance`, `all-providers`, `assistant` | ⏳ Chờ User Test & Confirm | [143-fresh-pool-multi-adapter-readiness-and-resource-policy.md](./143-fresh-pool-multi-adapter-readiness-and-resource-policy.md) |
 | **142** | Background prewarm (`CODEX_WEB_GPT_FRESH_POOL=1`) tự hủy ngay sau `loadURL` do `verifyFreshTextSurface` chỉ probe 1 lần trước khi ChatGPT SPA hydrate | `launcher`, `performance`, `chatgpt` | ⏳ Chờ User Test & Confirm | [142-fresh-surface-prewarm-spa-hydration-poll.md](./142-fresh-surface-prewarm-spa-hydration-poll.md) |
 | **141** | Thiếu Turn Trace khi turn bị hủy hoặc lỗi ngay trong pha `acquireWebTurnSurface` (`B06` unattributed turn) | `web`, `diagnostics`, `benchmark` | ⏳ Chờ User Test & Confirm | [141-record-turn-trace-on-acquire-abort.md](./141-record-turn-trace-on-acquire-abort.md) |

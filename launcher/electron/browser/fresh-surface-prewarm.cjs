@@ -8,6 +8,25 @@ const {
 
 const FRESH_PREWARM_TIMEOUT_MS = 20_000;
 
+function resolveNavigationMainFrame(event, detailsOrUrl, isMainFrameArg) {
+  if (typeof event?.isMainFrame === "boolean") return event.isMainFrame;
+  if (detailsOrUrl && typeof detailsOrUrl === "object" && typeof detailsOrUrl.isMainFrame === "boolean") {
+    return detailsOrUrl.isMainFrame;
+  }
+  if (typeof isMainFrameArg === "boolean") return isMainFrameArg;
+  return undefined;
+}
+
+function sanitizeNavigationTarget(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Creates an unowned text-chat document in the requested browser partition.
  * The caller owns its capacity reservation and must either publish or dispose
@@ -44,10 +63,10 @@ async function createFreshTextSurface({
     }
   }
 
-  function invalidate(reason) {
+  function invalidate(reason, detail) {
     if (!valid || disposed) return;
     valid = false;
-    onInvalidated(reason);
+    onInvalidated(reason, detail);
   }
 
   function dispose() {
@@ -71,28 +90,31 @@ async function createFreshTextSurface({
       contents.getURL(),
     );
 
-  const guardNavigation = (event, urlOrDetails) => {
+  const guardNavigation = (event, urlOrDetails, _isInPlaceArg, isMainFrameArg) => {
+    // Subframes (e.g. Google/AI Studio internal auth/analytics iframes) redirect independently
+    // from the main document and must not invalidate the prewarmed top-level surface.
+    if (resolveNavigationMainFrame(event, urlOrDetails, isMainFrameArg) === false) return;
     const url = typeof urlOrDetails === "string"
       ? urlOrDetails
       : urlOrDetails?.url ?? event?.url;
     if (!matchesFreshTextTarget(identity.providerId, identity.bootstrapTarget, url)) {
       event.preventDefault();
-      invalidate("unexpected-navigation");
+      invalidate("unexpected-navigation", { target: sanitizeNavigationTarget(url) });
     }
   };
 
-  const guardFullNavigation = (_event, detailsOrUrl, isInPlaceArg, isMainFrameArg) => {
+  const guardFullNavigation = (event, detailsOrUrl, isInPlaceArg, isMainFrameArg) => {
     if (!verifying) return;
+    const mainFrame = resolveNavigationMainFrame(event, detailsOrUrl, isMainFrameArg);
     const isObj = detailsOrUrl && typeof detailsOrUrl === "object";
-    const mainFrame = isObj ? detailsOrUrl.isMainFrame : isMainFrameArg;
     const inPlace = isObj ? detailsOrUrl.isInPlace : isInPlaceArg;
     if (mainFrame !== false && inPlace !== true) invalidate("document-changed");
   };
 
-  const guardInPageNavigation = (_event, detailsOrUrl, isMainFrameArg) => {
+  const guardInPageNavigation = (event, detailsOrUrl, isMainFrameArg) => {
     if (!verifying) return;
+    const mainFrame = resolveNavigationMainFrame(event, detailsOrUrl, isMainFrameArg);
     const isObj = detailsOrUrl && typeof detailsOrUrl === "object";
-    const mainFrame = isObj ? detailsOrUrl.isMainFrame : isMainFrameArg;
     const url = isObj ? detailsOrUrl.url : detailsOrUrl;
     if (mainFrame !== false
       && !matchesFreshTextTarget(identity.providerId, identity.bootstrapTarget, url)) {

@@ -1081,7 +1081,15 @@ class TurnTabManager {
           providerObj.onPrimarySessionCreated?.(session, this.host);
         },
         loadSurface: loadCommittedBrowserSurface,
-        onInvalidated: reason => this.freshSurfacePool.discard(token, reason),
+        onInvalidated: (reason, detail) => {
+          this.host.logger?.info?.("browser.fresh_prewarm_invalidated", {
+            providerId: identity.providerId,
+            profileId: identity.profileId,
+            reason,
+            ...(detail?.target ? { target: detail.target } : {}),
+          });
+          this.freshSurfacePool.discard(token, reason);
+        },
       });
       const published = this.freshSurfacePool.publish(token, surface, {
         verified: surface.isCurrent(surface.documentGeneration),
