@@ -1656,7 +1656,7 @@ test("ending one browser turn does not stop another running tab", async () => {
   assert.equal(fixture.activeTraceId, active.traceId);
 });
 
-test("a completed keyed turn is retained for ten minutes and preserves its acknowledgement", async () => {
+test("a completed keyed turn is retained for thirty minutes and preserves its acknowledgement", async () => {
   const throttling = [];
   const tab = {
     id: "tab-retained",
@@ -1720,11 +1720,11 @@ test("a completed keyed turn is retained for ten minutes and preserves its ackno
   assert.deepEqual(throttling, [false, true]);
 
   const retainedAt = tab.lastHeartbeatAt;
-  BrowserHost.prototype.reapExpiredTurnTabs.call(fixture, retainedAt + (10 * 60 * 1000) - 1);
+  BrowserHost.prototype.reapExpiredTurnTabs.call(fixture, retainedAt + (30 * 60 * 1000) - 1);
   assert.equal(fixture.turnTabs.has(tab.id), true);
 });
 
-test("a retained browser tab expires at ten minutes", () => {
+test("a retained browser tab expires at thirty minutes", () => {
   const removed = [];
   const tab = {
     id: "tab-expired",
@@ -1741,7 +1741,7 @@ test("a retained browser tab expires at ten minutes", () => {
     },
   };
 
-  BrowserHost.prototype.reapExpiredTurnTabs.call(fixture, 100 + (10 * 60 * 1000));
+  BrowserHost.prototype.reapExpiredTurnTabs.call(fixture, 100 + (30 * 60 * 1000));
 
   assert.deepEqual(removed, [[tab.id, false]]);
   assert.equal(fixture.turnTabs.size, 0);
@@ -3357,5 +3357,89 @@ test("TurnTabManager bật FreshSurfacePool mặc định khi không đặt CODE
     } else {
       process.env.CODEX_WEB_GPT_FRESH_POOL = previousFlag;
     }
+  }
+});
+
+test("TurnTabManager giữ 1 tab retained mới nhất mỗi provider 30 phút và đóng tab cũ sau 5 phút kể cả khác profile", async () => {
+  const {
+    TurnTabManager,
+    RETAINED_TURN_TAB_TTL_MS,
+    SECONDARY_RETAINED_TURN_TAB_TTL_MS,
+  } = require("../electron/browser/turn-tab-manager.cjs");
+
+  assert.equal(RETAINED_TURN_TAB_TTL_MS, 30 * 60 * 1000);
+  assert.equal(SECONDARY_RETAINED_TURN_TAB_TTL_MS, 5 * 60 * 1000);
+
+  const removed = [];
+  const turnTabs = new Map();
+  const fakeHost = {
+    provider: "chatgpt",
+    turnTabs,
+    closedTurnOwners: new Map(),
+    userCancelledTurnOwners: new Map(),
+    lastClosedAtByProvider: new Map(),
+    lastTurnSweepAt: 0,
+    providers: new Map([
+      ["chatgpt", { id: "chatgpt", maxSurfaces: 10, homeUrl: "https://chatgpt.com/" }],
+      ["ai-studio", { id: "ai-studio", maxSurfaces: 10, homeUrl: "https://aistudio.google.com/" }],
+    ]),
+    removeTurnTab(tab, abortRunning) {
+      removed.push([tab.id, abortRunning]);
+      turnTabs.delete(tab.id);
+    },
+    logger: { info() {}, warn() {}, error() {} },
+  };
+
+  const manager = new TurnTabManager(fakeHost, { standalone: false });
+  clearInterval(manager.turnLeaseSweep);
+  manager.turnLeaseSweep = null;
+
+  try {
+    // 1. Cùng provider chatgpt: tab A (0) và tab B (60s)
+    turnTabs.set("gpt-a", { id: "gpt-a", provider: "chatgpt", profileId: "default", status: "ready", lastHeartbeatAt: 0 });
+    turnTabs.set("gpt-b", { id: "gpt-b", provider: "chatgpt", profileId: "default", status: "ready", lastHeartbeatAt: 60_000 });
+    // 2. Cùng provider ai-studio nhưng khác profile (p1 cũ hơn p2)
+    turnTabs.set("ais-p1", { id: "ais-p1", provider: "ai-studio", profileId: "p1", status: "ready", lastHeartbeatAt: 0 });
+    turnTabs.set("ais-p2", { id: "ais-p2", provider: "ai-studio", profileId: "p2", status: "ready", lastHeartbeatAt: 60_000 });
+
+    // Ngay trước 5 phút: cả 4 tab vẫn còn
+    fakeHost.lastTurnSweepAt = 5 * 60 * 1000 - 1;
+    await manager.reapExpiredTurnTabs(5 * 60 * 1000 - 1);
+    assert.deepEqual([...turnTabs.keys()], ["gpt-a", "gpt-b", "ais-p1", "ais-p2"]);
+
+    // Đúng 5 phút: gpt-a và ais-p1 (tab cũ, kể cả khác profile) đóng; mỗi provider giữ 1 tab mới nhất
+    fakeHost.lastTurnSweepAt = 5 * 60 * 1000;
+    await manager.reapExpiredTurnTabs(5 * 60 * 1000);
+    assert.deepEqual(removed, [["gpt-a", false], ["ais-p1", false]]);
+    assert.deepEqual([...turnTabs.keys()], ["gpt-b", "ais-p2"]);
+
+    // Mốc 10 phút: tab mới nhất của mỗi provider vẫn còn độc lập
+    fakeHost.lastTurnSweepAt = 10 * 60 * 1000;
+    await manager.reapExpiredTurnTabs(10 * 60 * 1000);
+    assert.deepEqual([...turnTabs.keys()], ["gpt-b", "ais-p2"]);
+
+    // Đảo vai khi tương tác lại: gpt-c mở sau nhưng gpt-b có heartbeat mới hơn (15 phút) -> gpt-c đóng sau 5 phút
+    turnTabs.set("gpt-c", { id: "gpt-c", provider: "chatgpt", profileId: "default", status: "ready", lastHeartbeatAt: 11 * 60 * 1000 });
+    turnTabs.get("gpt-b").lastHeartbeatAt = 15 * 60 * 1000;
+    fakeHost.lastTurnSweepAt = 16 * 60 * 1000;
+    await manager.reapExpiredTurnTabs(16 * 60 * 1000);
+    assert.equal(turnTabs.has("gpt-c"), false);
+    assert.equal(turnTabs.has("gpt-b"), true);
+
+    // Tab mới nhất ais-p2 sống đến ngay trước 30 phút và hết hạn tại đúng 30 phút
+    fakeHost.lastTurnSweepAt = 60_000 + 30 * 60 * 1000 - 1;
+    await manager.reapExpiredTurnTabs(60_000 + 30 * 60 * 1000 - 1);
+    assert.equal(turnTabs.has("ais-p2"), true);
+
+    fakeHost.lastTurnSweepAt = 60_000 + 30 * 60 * 1000;
+    await manager.reapExpiredTurnTabs(60_000 + 30 * 60 * 1000);
+    assert.equal(turnTabs.has("ais-p2"), false);
+    assert.equal(turnTabs.has("gpt-b"), true);
+
+    fakeHost.lastTurnSweepAt = 15 * 60 * 1000 + 30 * 60 * 1000;
+    await manager.reapExpiredTurnTabs(15 * 60 * 1000 + 30 * 60 * 1000);
+    assert.equal(turnTabs.has("gpt-b"), false);
+  } finally {
+    manager.destroy();
   }
 });

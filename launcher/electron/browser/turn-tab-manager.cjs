@@ -40,7 +40,8 @@ const HIDDEN_TURN_VIEWPORT = Object.freeze({ width: 1024, height: 720 });
 const TURN_HEARTBEAT_SWEEP_MS = 5_000;
 const TURN_HEARTBEAT_TIMEOUT_MS = 60_000;
 const TURN_TAB_BOOTSTRAP_TIMEOUT_MS = 120_000;
-const RETAINED_TURN_TAB_TTL_MS = 10 * 60 * 1000;
+const RETAINED_TURN_TAB_TTL_MS = 30 * 60 * 1000;
+const SECONDARY_RETAINED_TURN_TAB_TTL_MS = 5 * 60 * 1000;
 const WARM_TURN_THROTTLE_GRACE_MS = 90_000;
 const AI_STUDIO_REOPEN_COOLDOWN_MS = 3_000;
 
@@ -192,6 +193,7 @@ class TurnTabManager {
     sameKeyWaitTimeoutMs,
     warmThrottleGraceMs,
     retainedTabTtlMs,
+    secondaryRetainedTabTtlMs,
     maxAssistantRetainedTabs,
     freshPoolTtlMs,
     prewarmPolicy = null,
@@ -293,6 +295,16 @@ class TurnTabManager {
           60_000,
           3_600_000,
           RETAINED_TURN_TAB_TTL_MS,
+        );
+    this.secondaryRetainedTabTtlMs = typeof secondaryRetainedTabTtlMs === "number"
+      ? secondaryRetainedTabTtlMs
+      : typeof host.secondaryRetainedTabTtlMs === "number"
+        ? host.secondaryRetainedTabTtlMs
+        : parseBoundedIntegerEnv(
+          "CODEX_WEB_GPT_SECONDARY_RETAINED_TTL_MS",
+          10_000,
+          3_600_000,
+          SECONDARY_RETAINED_TURN_TAB_TTL_MS,
         );
     this.maxAssistantRetainedTabs = typeof maxAssistantRetainedTabs === "number"
       ? maxAssistantRetainedTabs
@@ -727,9 +739,26 @@ class TurnTabManager {
       (this.host.refreshTurnLeases || this.refreshTurnLeases).call(this.host, "sweep_gap", now);
       return;
     }
+    const defaultProvider = this.host?.provider || "m365";
+    // Each provider keeps only its most recently active ready tab for the full TTL (30m),
+    // while older ready tabs for that provider (across all profiles) expire in 5m to save RAM.
+    const newestReadyTabByProvider = new Map();
+    for (const candidate of this.turnTabs.values()) {
+      if (candidate.status !== "ready") continue;
+      const providerKey = candidate.provider || defaultProvider;
+      const hb = candidate.lastHeartbeatAt ?? 0;
+      const existing = newestReadyTabByProvider.get(providerKey);
+      if (!existing || hb >= existing.hb) {
+        newestReadyTabByProvider.set(providerKey, { id: candidate.id, hb });
+      }
+    }
+    const secondaryTtlMs = Math.min(this.secondaryRetainedTabTtlMs, this.retainedTabTtlMs);
     for (const tab of [...this.turnTabs.values()]) {
       if (tab.status === "ready") {
-        if (now - (tab.lastHeartbeatAt ?? 0) < this.retainedTabTtlMs) continue;
+        const providerKey = tab.provider || defaultProvider;
+        const isNewestForProvider = newestReadyTabByProvider.get(providerKey)?.id === tab.id;
+        const effectiveTtlMs = isNewestForProvider ? this.retainedTabTtlMs : secondaryTtlMs;
+        if (now - (tab.lastHeartbeatAt ?? 0) < effectiveTtlMs) continue;
         (this.host.removeTurnTab || this.removeTurnTab).call(this.host, tab, false);
         continue;
       }
@@ -1696,6 +1725,7 @@ module.exports = {
   MAX_CANCELLED_TURN_TRACES,
   PRIMARY_VIEW_BOOTSTRAP_TIMEOUT_MS,
   RETAINED_TURN_TAB_TTL_MS,
+  SECONDARY_RETAINED_TURN_TAB_TTL_MS,
   TURN_HEARTBEAT_SWEEP_MS,
   TURN_HEARTBEAT_TIMEOUT_MS,
   TURN_TAB_BOOTSTRAP_TIMEOUT_MS,
