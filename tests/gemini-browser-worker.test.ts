@@ -642,4 +642,100 @@ describe("GeminiBrowserWorker, DomObserver & ClipboardSalvage", () => {
     await picker.ensureCapabilityDetailed(fakePage, target);
     expect(triggerClicks).toBe(2);
   });
+
+  test("bounded hover timeout prevents 30s stall and falls back cleanly to click submenu", async () => {
+    const picker = new GeminiCapabilityPicker();
+    const hoverTimeouts: Array<number | undefined> = [];
+    let submenuOpened = false;
+    let mediumSelected = false;
+
+    const fakePage = {
+      waitForTimeout: async () => {},
+      keyboard: { press: async () => {} },
+      evaluate: async () => false,
+      locator: (selector: string) => {
+        if (selector.includes("bard-mode-menu-button")) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              isDisabled: async () => false,
+              getAttribute: async () => null,
+              click: async () => {},
+            }),
+          };
+        }
+        if (selector.includes("gem-mode-menu")) {
+          return {
+            first: () => ({
+              isVisible: async () => true,
+              waitFor: async () => {},
+              locator: (inner: string) => {
+                if (inner.includes("thinking_level")) {
+                  return {
+                    first: () => ({
+                      isVisible: async () => true,
+                      getAttribute: async (attr: string) =>
+                        attr === "aria-controls" ? "sub-medium" : null,
+                      hover: async (opts?: { timeout?: number }) => {
+                        hoverTimeouts.push(opts?.timeout);
+                        const err = new Error("Hover timed out");
+                        err.name = "TimeoutError";
+                        throw err;
+                      },
+                      click: async () => {
+                        submenuOpened = true;
+                      },
+                    }),
+                  };
+                }
+                return {
+                  count: async () => 1,
+                  nth: () => ({
+                    isVisible: async () => true,
+                    innerText: async () => "4 Hydrogen",
+                    getAttribute: async (attr: string) => (attr === "aria-checked" ? "true" : null),
+                  }),
+                };
+              },
+            }),
+          };
+        }
+        if (selector === "#sub-medium") {
+          return {
+            isVisible: async () => submenuOpened,
+            waitFor: async () => {
+              if (!submenuOpened) throw new Error("Submenu not open");
+            },
+            locator: () => ({
+              count: async () => 1,
+              nth: () => ({
+                isVisible: async () => true,
+                innerText: async () => "Medium",
+                getAttribute: async (attr: string) =>
+                  attr === "aria-checked" ? (mediumSelected ? "true" : "false") : null,
+                click: async () => {
+                  mediumSelected = true;
+                },
+              }),
+            }),
+          };
+        }
+        return { first: () => ({ isVisible: async () => false }) };
+      },
+    } as unknown as Page;
+
+    const result = await picker.ensureCapabilityDetailed(fakePage, {
+      modelSlug: "gemini/4-hydrogen",
+      modelLabel: "4 Hydrogen",
+      thinkingEffort: "medium",
+      isAccountDefault: false,
+    });
+
+    expect(hoverTimeouts.length).toBe(1);
+    expect(hoverTimeouts[0]).toBeDefined();
+    expect(hoverTimeouts[0]!).toBeLessThanOrEqual(1_500);
+    expect(submenuOpened).toBe(true);
+    expect(mediumSelected).toBe(true);
+    expect(result).toEqual({ modelSelected: true, thinkingSelected: true });
+  });
 });

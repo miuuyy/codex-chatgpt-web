@@ -23,6 +23,8 @@ const EFFORT_LABELS: Record<GeminiThinkingEffort, RegExp> = {
 const DEFAULT_SELECTOR_READY_TIMEOUT_MS = 10_000;
 const SELECTOR_READY_POLL_MS = 150;
 const MAX_INSTANT_MOCK_POLLS = 5;
+const PICKER_READ_TIMEOUT_MS = 1_500;
+const THINKING_HOVER_TIMEOUT_MS = 1_000;
 
 export interface GeminiCapabilityResult {
   readonly modelSelected: boolean;
@@ -388,7 +390,9 @@ export class GeminiCapabilityPicker {
     const isSatisfied = async (): Promise<boolean> => {
       const checked =
         typeof item.getAttribute === "function"
-          ? await item.getAttribute("aria-checked").catch(() => null)
+          ? await item
+              .getAttribute("aria-checked", { timeout: PICKER_READ_TIMEOUT_MS })
+              .catch(() => null)
           : null;
       if (checked === "true") return true;
       if (options.expectChecked !== true) {
@@ -458,13 +462,17 @@ export class GeminiCapabilityPicker {
 
   private async isItemDisabled(item: Locator): Promise<boolean> {
     if (typeof item.getAttribute === "function") {
-      const ariaDisabled = await item.getAttribute("aria-disabled").catch(() => null);
+      const ariaDisabled = await item
+        .getAttribute("aria-disabled", { timeout: PICKER_READ_TIMEOUT_MS })
+        .catch(() => null);
       if (ariaDisabled === "true") return true;
-      const disabledAttr = await item.getAttribute("disabled").catch(() => null);
+      const disabledAttr = await item
+        .getAttribute("disabled", { timeout: PICKER_READ_TIMEOUT_MS })
+        .catch(() => null);
       if (disabledAttr !== null && disabledAttr !== "false") return true;
     }
     if (typeof item.isDisabled === "function") {
-      return await item.isDisabled().catch(() => false);
+      return await item.isDisabled({ timeout: PICKER_READ_TIMEOUT_MS }).catch(() => false);
     }
     return false;
   }
@@ -511,7 +519,9 @@ export class GeminiCapabilityPicker {
         .locator(`gem-menu-item[data-mode-id="${target.remoteModelId}"]`)
         .first();
       if (await byId.isVisible().catch(() => false)) {
-        const checked = await byId.getAttribute("aria-checked").catch(() => "");
+        const checked = await byId
+          .getAttribute("aria-checked", { timeout: PICKER_READ_TIMEOUT_MS })
+          .catch(() => "");
         if (checked !== "true") {
           if (await this.isItemDisabled(byId)) {
             return {
@@ -536,12 +546,14 @@ export class GeminiCapabilityPicker {
     if (normalizedLabel) {
       for (let i = 0; i < count; i += 1) {
         const item = items.nth(i);
-        const text = ((await item.innerText().catch(() => "")) || "")
+        const text = ((await item.innerText({ timeout: PICKER_READ_TIMEOUT_MS }).catch(() => "")) || "")
           .replace(/\s+/g, " ")
           .trim()
           .toLowerCase();
         if (text.includes(normalizedLabel)) {
-          const checked = await item.getAttribute("aria-checked").catch(() => "");
+          const checked = await item
+            .getAttribute("aria-checked", { timeout: PICKER_READ_TIMEOUT_MS })
+            .catch(() => "");
           if (checked !== "true") {
             if (await this.isItemDisabled(item)) {
               return {
@@ -567,11 +579,13 @@ export class GeminiCapabilityPicker {
       const effortRegex = EFFORT_LABELS[target.thinkingEffort];
       for (let i = 0; i < count; i += 1) {
         const item = items.nth(i);
-        const text = ((await item.innerText().catch(() => "")) || "")
+        const text = ((await item.innerText({ timeout: PICKER_READ_TIMEOUT_MS }).catch(() => "")) || "")
           .replace(/\s+/g, " ")
           .trim();
         if (effortRegex.test(text)) {
-          const checked = await item.getAttribute("aria-checked").catch(() => "");
+          const checked = await item
+            .getAttribute("aria-checked", { timeout: PICKER_READ_TIMEOUT_MS })
+            .catch(() => "");
           if (checked !== "true") {
             if (await this.isItemDisabled(item)) {
               return {
@@ -615,10 +629,12 @@ export class GeminiCapabilityPicker {
     }
 
     const submenuId = await thinkingTrigger
-      .getAttribute("aria-controls")
+      .getAttribute("aria-controls", { timeout: PICKER_READ_TIMEOUT_MS })
       .catch(() => null);
-    await thinkingTrigger.hover().catch(() => {});
-    await this.waitBriefly(page, 220);
+    if (await menu.isVisible().catch(() => false)) {
+      await thinkingTrigger.hover({ timeout: THINKING_HOVER_TIMEOUT_MS }).catch(() => {});
+      await this.waitBriefly(page, 220);
+    }
 
     const submenuSelector = submenuId
       ? `#${submenuId}`
@@ -673,12 +689,14 @@ export class GeminiCapabilityPicker {
     const matcher = EFFORT_LABELS[effort];
     for (let i = 0; i < subCount; i += 1) {
       const item = subItems.nth(i);
-      const text = ((await item.innerText().catch(() => "")) || "")
+      const text = ((await item.innerText({ timeout: PICKER_READ_TIMEOUT_MS }).catch(() => "")) || "")
         .replace(/\s+/g, " ")
         .trim();
       if (!matcher.test(text)) continue;
 
-      const checked = await item.getAttribute("aria-checked").catch(() => "");
+      const checked = await item
+        .getAttribute("aria-checked", { timeout: PICKER_READ_TIMEOUT_MS })
+        .catch(() => "");
       if (checked !== "true") {
         if (await this.isItemDisabled(item)) {
           return false;

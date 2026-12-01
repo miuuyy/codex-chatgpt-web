@@ -450,7 +450,7 @@ export class GeminiBrowserWorker extends BaseWebBrowserWorker<
               : "error";
         }
       } else if (attempt >= 2 && attempt % 2 === 0) {
-        await composerLocator.focus().catch(() => {});
+        await composerLocator.focus({ timeout: 1_500 }).catch(() => {});
         await page.keyboard.press("Space").catch(() => {});
         await page.keyboard.press("Backspace").catch(() => {});
       }

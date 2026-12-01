@@ -5,6 +5,7 @@
 
 | ID | Vấn đề / Lỗi | Providers | Trạng thái | File chi tiết |
 | :--- | :--- | :--- | :--- | :--- |
+| **146** | Luồng Assistant/Telegram trên Gemini đứng ~31s sau khi chọn model do `thinkingTrigger.hover()` và lệnh đọc picker thiếu `{ timeout }` | `gemini`, `assistant`, `playwright` | ⏳ Chờ User Test & Confirm | [146-gemini-thinking-hover-missing-timeout-30s-stall.md](./146-gemini-thinking-hover-missing-timeout-30s-stall.md) |
 | **145** | Báo oan `MISSING_RESPONSE_ENVELOPE` khi `<webResponse>` bọc trong fence ```` ```xml ```` hoặc nhãn ngôn ngữ khác (`rp_af11c181`) | `web`, `protocol`, `ai-studio`, `gemini` | ⏳ Chờ User Test & Confirm | [145-unwrap-transport-fence-arbitrary-language-tag.md](./145-unwrap-transport-fence-arbitrary-language-tag.md) |
 | **144** | Subframe redirect (`will-redirect` không check `isMainFrame`) làm `guardNavigation` hủy nhầm prewarm AI Studio vì `unexpected-navigation` | `launcher`, `performance`, `ai-studio` | ⏳ Chờ User Test & Confirm | [144-fresh-prewarm-subframe-redirect-false-invalidation.md](./144-fresh-prewarm-subframe-redirect-false-invalidation.md) |
 | **143** | Mở rộng Fresh Pool Readiness đa adapter, `FreshPrewarmPolicy` (Backoff + RAM Guard), Benchmark multi-adapter & Scoped Retained Release | `launcher`, `performance`, `all-providers`, `assistant` | ⏳ Chờ User Test & Confirm | [143-fresh-pool-multi-adapter-readiness-and-resource-policy.md](./143-fresh-pool-multi-adapter-readiness-and-resource-policy.md) |
