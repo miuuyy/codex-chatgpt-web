@@ -47,11 +47,11 @@ import {
 } from "./prompt";
 import {
   hasStandaloneProposedPlanTag,
-  parseStrictWebResponse,
   stripStandaloneProposedPlanTags,
   type StrictWebResponseResult,
   type StrictWebToolCall,
 } from "./protocol/strict-response-parser";
+import { responseParseDiagnostics } from "./diagnostics";
 import { parseAndValidateJsonSchemaResponse } from "./protocol/json-schema-response";
 import { validateWebProtocolResponse } from "./protocol/validate-response";
 import { runWebProtocolRetry } from "./protocol/retry-response";
@@ -611,7 +611,16 @@ export class WebTurnEngine {
                 }
 
                 let parsedProtocol: StrictWebResponseResult =
-                  parseStrictWebResponse(lastRaw);
+                  responseParseDiagnostics.parseStrict(lastRaw, {
+                    providerId: this.definition.id,
+                    traceId: turnTraceId,
+                    traceFilePath: traceSession?.getFilePath(),
+                    conversationId: activeConversationId,
+                    attempt: describeRound * (maxRetries + 1) + attempt + 1,
+                    source: "web",
+                    extractedResponse: rawWebResponseForTrace,
+                    normalizedResponse: lastRaw,
+                  });
 
                 if (
                   parsedProtocol.kind === "protocol_error" &&

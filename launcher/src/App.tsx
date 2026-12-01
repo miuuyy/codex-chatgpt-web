@@ -19,6 +19,7 @@ import { ModelsSurface } from "./components/ModelsSurface";
 import { SkillsSurface } from "./components/SkillsSurface";
 import { UsageSurface } from "./components/UsageSurface";
 import { PerformanceSurface } from "./components/PerformanceSurface";
+import { ResponseParseSurface } from "./components/ResponseParseSurface";
 import { AppUpdaterSection } from "./components/AppUpdaterSection";
 import type {
   BrowserProviderInfo,
@@ -579,6 +580,14 @@ function LauncherShell({
                   onClick={() => navigateSurface("performance")}
                 />
               </SidebarGroup>
+              <SidebarGroup label={copy.diagnostics}>
+                <SidebarItem
+                  active={surface === "response-parser"}
+                  icon="logs"
+                  label={copy.responseParser}
+                  onClick={() => navigateSurface("response-parser")}
+                />
+              </SidebarGroup>
             </nav>
 
             <div className="sidebar-footer">
@@ -669,6 +678,13 @@ function LauncherShell({
               <PerformanceSurface
                 api={api!}
                 copy={copy}
+              />
+            ) : null}
+            {surface === "response-parser" ? (
+              <ResponseParseSurface
+                api={api!}
+                copy={copy}
+                setError={setError}
               />
             ) : null}
             {surface === "settings" ? (

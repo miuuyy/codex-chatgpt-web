@@ -38,6 +38,7 @@ import {
   buildAssistantFormatRetryPrompt,
   buildAssistantRepeatedFailedToolPrompt,
 } from "./assistant-prompt-templates";
+import { responseParseDiagnostics } from "../adapters/web/diagnostics";
 import { AssistantResponseParser } from "./assistant-response-parser";
 import { AssistantStreamGate } from "./assistant-stream-gate";
 import { assistantToolCatalogRenderer } from "./assistant-tool-catalog-renderer";
@@ -117,7 +118,9 @@ export class AssistantResponsesService {
       filePath: join(getConfigDir(), "assistant-thread-bindings.json"),
     }),
     private readonly promptCompiler: AssistantPromptCompiler = new AssistantPromptCompiler(),
-    private readonly responseParser: AssistantResponseParser = new AssistantResponseParser(),
+    private readonly responseParser: AssistantResponseParser = new AssistantResponseParser(
+      responseParseDiagnostics,
+    ),
     private readonly failoverCoordinator: ProfileFailoverCoordinator = ProfileFailoverCoordinator.getInstance(),
   ) {}
 
@@ -643,7 +646,13 @@ export class AssistantResponsesService {
           break;
         }
 
-        const parsedResp = this.responseParser.parse(turnResult.rawResponse);
+        const parsedResp = this.responseParser.parse(turnResult.rawResponse, {
+          providerId: effectiveProviderId,
+          traceId: requestId,
+          conversationId: activeConversationId,
+          attempt: formatRetryCount + 1,
+          source: "assistant",
+        });
         if (parsedResp.kind === "tool_calls") {
           const describeCalls = parsedResp.calls.filter((call) =>
             WebToolRegistry.isInternalDescribeTool(call.name),

@@ -48,6 +48,7 @@ const { createSkillsStore } = require("./infra/skills-store.cjs");
 const { createUsageStore } = require("./infra/usage-store.cjs");
 const { PerformanceStore } = require("./infra/performance-store.cjs");
 const { PerformanceResourceCollector } = require("./infra/performance-resource-collector.cjs");
+const { createResponseParseStore } = require("./infra/response-parse-store.cjs");
 const { MAX_BROWSER_TABS } = require("./browser/turn-tab-manager.cjs");
 const { createModelsStore } = require("./infra/models-store.cjs");
 const { createLimitsStore } = require("./infra/limits-store.cjs");
@@ -557,6 +558,7 @@ async function start() {
       path.join(CORE_HOME, "usage-history.jsonl"),
     ),
     performanceStore,
+    responseParseStore: createResponseParseStore({ coreHome: CORE_HOME }),
     modelsStore: createModelsStore(
       path.join(CORE_HOME, "models.json"),
       () => runtimeHost?.runtimeConfigSnapshot?.()?.config ?? null,

@@ -1,7 +1,12 @@
 import {
   parseStrictWebResponse,
+  type StrictWebResponseResult,
   type StrictWebToolCall,
 } from "../adapters/web/protocol/strict-response-parser";
+import type {
+  ResponseParseDiagnostics,
+  ResponseParseLogContext,
+} from "../adapters/web/diagnostics";
 import type { AssistantParsedResponse } from "./types";
 
 const RESERVED_CONTROL_MARKER_REGEX =
@@ -214,14 +219,47 @@ function toCanonicalQuadTransportFence(innerBody: string): string {
  *   đã kịp stream lên Telegram thì tách câu dẫn thành `commentaryText` trước khi parse strict phần Action.
  */
 export class AssistantResponseParser {
-  public parse(rawResponse: string): AssistantParsedResponse {
+  constructor(private readonly diagnostics?: ResponseParseDiagnostics) {}
+
+  public parse(
+    rawResponse: string,
+    context?: Partial<ResponseParseLogContext>,
+  ): AssistantParsedResponse {
+    const start = performance.now();
+    const { parsed, normalized } = this.parseInternal(rawResponse);
+    const parserDurationMs = Math.round((performance.now() - start) * 100) / 100;
+
+    if (this.diagnostics && context?.providerId) {
+      this.diagnostics.record(
+        {
+          ...context,
+          providerId: context.providerId,
+          source: context.source ?? "assistant",
+          extractedResponse: context.extractedResponse ?? rawResponse,
+          normalizedResponse: context.normalizedResponse ?? normalized,
+          parserDurationMs,
+        },
+        this.toStrictDiagnosticResult(parsed),
+      );
+    }
+
+    return parsed;
+  }
+
+  private parseInternal(rawResponse: string): {
+    parsed: AssistantParsedResponse;
+    normalized: string;
+  } {
     const trimmedRaw = String(rawResponse || "").trim();
     if (!trimmedRaw) {
       return {
-        kind: "protocol_error",
-        code: "EMPTY_RESPONSE",
-        message: "Phản hồi từ AI Web bị rỗng.",
-        rawResponse,
+        parsed: {
+          kind: "protocol_error",
+          code: "EMPTY_RESPONSE",
+          message: "Phản hồi từ AI Web bị rỗng.",
+          rawResponse,
+        },
+        normalized: trimmedRaw,
       };
     }
 
@@ -232,7 +270,10 @@ export class AssistantResponseParser {
     const outerTransport = extractOuterTransportFence(normalized);
     if (outerTransport) {
       const strictResult = parseStrictWebResponse(toCanonicalQuadTransportFence(outerTransport.inner));
-      return this.mapStrictResult(strictResult, rawResponse);
+      return {
+        parsed: this.mapStrictResult(strictResult, rawResponse),
+        normalized,
+      };
     }
 
     // 2. Ngoại lệ phục vụ Telegram streaming: câu dẫn tự nhiên sạch ở đầu + khối 3/4-backtick `<webResponse>` ở cuối.
@@ -252,12 +293,18 @@ export class AssistantResponseParser {
             ? `${preamble}\n\n${strictResult.content}`
             : strictResult.content;
           return {
-            kind: "final_answer",
-            content: combined,
-            rawResponse,
+            parsed: {
+              kind: "final_answer",
+              content: combined,
+              rawResponse,
+            },
+            normalized,
           };
         }
-        return this.mapStrictResult(strictResult, rawResponse, preamble || undefined);
+        return {
+          parsed: this.mapStrictResult(strictResult, rawResponse, preamble || undefined),
+          normalized,
+        };
       }
     }
 
@@ -270,21 +317,56 @@ export class AssistantResponseParser {
       if (strictResult.kind === "final_answer") {
         // Phòng trường hợp marker xuất hiện với biến thể ngoài khả năng nhận diện của `strict-response-parser`
         return {
-          kind: "protocol_error",
-          code: "MISSING_RESPONSE_ENVELOPE",
-          message:
-            "Phát hiện thẻ điều khiển chưa bọc trong 1 code block chứa `<webResponse>...</webResponse>`.",
-          rawResponse,
+          parsed: {
+            kind: "protocol_error",
+            code: "MISSING_RESPONSE_ENVELOPE",
+            message:
+              "Phát hiện thẻ điều khiển chưa bọc trong 1 code block chứa `<webResponse>...</webResponse>`.",
+            rawResponse,
+          },
+          normalized: preparedForStrict,
         };
       }
-      return this.mapStrictResult(strictResult, rawResponse);
+      return {
+        parsed: this.mapStrictResult(strictResult, rawResponse),
+        normalized: preparedForStrict,
+      };
     }
 
     // 4. Final Answer Markdown tự nhiên thuần túy.
     return {
+      parsed: {
+        kind: "final_answer",
+        content: trimmedRaw,
+        rawResponse,
+      },
+      normalized,
+    };
+  }
+
+  private toStrictDiagnosticResult(
+    parsed: AssistantParsedResponse,
+  ): StrictWebResponseResult {
+    if (parsed.kind === "protocol_error") {
+      return {
+        kind: "protocol_error",
+        code: parsed.code,
+        message: parsed.message,
+        rawResponse: parsed.rawResponse,
+      };
+    }
+    if (parsed.kind === "tool_calls") {
+      return {
+        kind: "tool_calls",
+        calls: parsed.calls,
+        ...(parsed.commentaryText ? { commentary: parsed.commentaryText } : {}),
+        rawResponse: parsed.rawResponse,
+      };
+    }
+    return {
       kind: "final_answer",
-      content: trimmedRaw,
-      rawResponse,
+      content: parsed.content,
+      rawResponse: parsed.rawResponse,
     };
   }
 

@@ -2,7 +2,78 @@ import languages from "../electron/languages.json";
 
 export type Language = keyof typeof languages;
 export type LauncherProfile = "production" | "development";
-export type Surface = "browser" | "setup" | "models" | "settings" | "personalization" | "skills" | "usage" | "performance";
+export type Surface = "browser" | "setup" | "models" | "settings" | "personalization" | "skills" | "usage" | "performance" | "response-parser";
+
+export type ResponseParseSource = "dom" | "clipboard" | "web" | "assistant" | "unknown";
+export type ResponseParseResultKind = "final_answer" | "tool_calls" | "protocol_error";
+
+export interface ResponseParseListFilters {
+  providerId?: string;
+  resultKind?: string;
+  errorCode?: string;
+  onlyRetries?: boolean;
+  sinceMs?: number;
+  query?: string;
+}
+
+export interface ResponseParseLogSummary {
+  total: number;
+  errors: number;
+  toolCalls: number;
+  finalAnswers: number;
+  last24hErrors: number;
+  providers: string[];
+  errorCodes: string[];
+}
+
+export interface ResponseParseLogListItem {
+  id: string;
+  timestamp: string;
+  providerId: string;
+  traceId?: string;
+  traceFilePath?: string;
+  conversationId?: string;
+  attempt?: number;
+  source: ResponseParseSource;
+  resultKind: ResponseParseResultKind;
+  errorCode?: string;
+  errorMessage?: string;
+  rawLength: number;
+  preview: string;
+  parserDurationMs?: number;
+  truncated?: boolean;
+  hasRawPayload: boolean;
+}
+
+export interface ResponseParseLogDetailRecord extends Omit<ResponseParseLogListItem, "hasRawPayload"> {
+  rawResponse?: string;
+  extractedResponse?: string;
+  normalizedResponse?: string;
+}
+
+export interface ResponseParseTurnTraceAttempt {
+  attempt?: number;
+  isRetry: boolean;
+  rawWebResponse?: string;
+  sanitizedWebResponse?: string;
+  parsedProtocolResult?: unknown;
+  durationMs?: number;
+  error?: string;
+}
+
+export interface ResponseParseListSnapshot {
+  records: ResponseParseLogListItem[];
+  summary: ResponseParseLogSummary;
+  filePath: string;
+  storageError: boolean;
+}
+
+export interface ResponseParseDetailPayload {
+  record: ResponseParseLogDetailRecord;
+  turnTraceAvailable: boolean;
+  turnTracePath: string | null;
+  turnTraceAttempt: ResponseParseTurnTraceAttempt | null;
+}
 
 export interface PerformanceResourceSample {
   timestamp: number;
@@ -628,6 +699,10 @@ export interface LauncherApi {
   getPerformance(sessionId?: string): Promise<PerformanceSnapshot>;
   startPerformanceRecording(name?: string): Promise<PerformanceSnapshot>;
   stopPerformanceRecording(): Promise<PerformanceSnapshot>;
+  listResponseParseLogs(filters?: ResponseParseListFilters): Promise<ResponseParseListSnapshot>;
+  getResponseParseDetail(recordId: string): Promise<ResponseParseDetailPayload | null>;
+  clearResponseParseLogs(): Promise<ResponseParseListSnapshot>;
+  openResponseParseTurnTrace(recordId: string): Promise<{ ok: boolean; path: string }>;
   saveUsageSettings(settings: UsageSettings, range?: UsageRange): Promise<UsageStatePayload>;
   clearUsageHistory(range?: UsageRange): Promise<UsageStatePayload>;
   getModels(): Promise<ManagedModelsSnapshot>;
