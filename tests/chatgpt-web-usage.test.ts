@@ -6,7 +6,7 @@ import { assertChatGptWebMultipartInputWithinLimits, checkChatGptWebTransport, r
 import { estimateTokens } from "../src/lib/token-estimate";
 import { resolveChatGptWebModelMode } from "../src/adapters/chatgpt-web/model";
 import type { CodexParsedRequest } from "../src/types";
-import { resolveChatGptWebMessageTokenBudget, resolveChatGptWebStagingTokenBudget } from "../src/chatgpt-web-models";
+import { CHATGPT_WEB_PLUS_MEASURED_MESSAGE_CHAR_CAP, resolveChatGptWebMessageTokenBudget, resolveChatGptWebStagingTokenBudget } from "../src/chatgpt-web-models";
 import { parseRequest } from "../src/responses/parser";
 
 const capabilities = { localToolsEnabled: false, solAvailable: true, extraHighAvailable: true, proAvailable: true };
@@ -78,8 +78,8 @@ test("multipart selection accounts for whole-record and composer fit before subm
   const plus = { ...capabilities, extraHighAvailable: false, proAvailable: false };
   for (const [contents, expected] of [
     [["small task"], undefined],
-    [[50_000, 40_000, 50_000, 5_000].map(n => "word ".repeat(n)), 6],
-    [Array.from({ length: 3 }, () => " ".repeat(450_000)), 6],
+    [[30_000, 40_000, 30_000, 5_000].map(n => "word ".repeat(n)), 6],
+    [Array.from({ length: 3 }, () => " ".repeat(200_000)), 6],
   ] as const) {
     const parsed = request("");
     parsed.context.messages = contents.map((content, index) => ({ role: "user", content, timestamp: index + 1 }));
@@ -127,7 +127,10 @@ test("the same GPT-6 history uses two messages on Plus and fits inline on Pro", 
     if (proAvailable) {
       expect(compiled).toEqual(compileChatGptWebPrompt(parsed, caps));
     } else {
-      expect(compiled.multipart?.parts.length).toBe(2);
+      // 480,000 characters cannot fit two messages under the measured per-message cap.
+      expect(compiled.multipart?.parts.length).toBe(6);
+      expect(Math.max(...compiledChatGptWebMessages(compiled).map(text => text.length)))
+        .toBeLessThanOrEqual(CHATGPT_WEB_PLUS_MEASURED_MESSAGE_CHAR_CAP);
       expect(compiled.multipart!.parts.flatMap(part => JSON.parse(part).records).map(record => record.message.content))
         .toEqual(parsed.context.messages.map(message => message.content));
     }
@@ -162,7 +165,7 @@ test("GPT-6 compaction respects the selected account and effort", () => {
 test("Plus history is rebalanced into smaller Instant uploads and a larger selected-mode final message", () => {
   const plus = { ...capabilities, proAvailable: false, extraHighAvailable: false };
   const parsed = request("");
-  parsed.context.messages = Array.from({ length: 60 }, (_, index) => ({
+  parsed.context.messages = Array.from({ length: 40 }, (_, index) => ({
     role: "user", content: `record-${index}: ${"word ".repeat(3000)}`, timestamp: index + 1,
   }));
   for (const compaction of [false, true]) {

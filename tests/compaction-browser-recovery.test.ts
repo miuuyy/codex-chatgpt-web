@@ -7,6 +7,7 @@ import { ChatGptBrowserWorker } from "../src/adapters/chatgpt-web/browser-worker
 import { chatGptBrowserTabClosedError } from "../src/adapters/chatgpt-web/adapter-error";
 import { resolveChatGptWebModelMode } from "../src/adapters/chatgpt-web/model";
 import { ChatGptExternalTurnProgress } from "../src/adapters/chatgpt-web/turn-progress";
+import { learnedChatGptWebMessageCharCap, resetLearnedChatGptWebMessageCharCap } from "../src/chatgpt-web-models";
 
 test.each([
   [true, false, true, false, false, false, false],
@@ -146,7 +147,15 @@ test.each([
       prepareResume: prepare,
     }, owned ? "owned-surface" : undefined, page, retained);
     if (sizeRejected) {
-      await expect(run).rejects.toMatchObject({ code: "context_length_exceeded", retryable: false });
+      // A real size rejection teaches the bridge a lower per-message cap and asks Codex to retry
+      // with a recompiled, smaller message; a rejection with no known limit stays non-retryable.
+      const error = await run.then(() => undefined, (caught: unknown) => caught as { code?: string; retryable?: boolean });
+      if (learnedChatGptWebMessageCharCap() !== undefined) {
+        expect(error).toMatchObject({ code: "message_size_adapted", retryable: true });
+      } else {
+        expect(error).toMatchObject({ code: "context_length_exceeded", retryable: false });
+      }
+      resetLearnedChatGptWebMessageCharCap();
       expect(rejectionAbortedWait).toBeTrue();
       expect(sendBudgets).toHaveLength(2);
       expect(actions.filter(action => action === "ack")).toHaveLength(1);

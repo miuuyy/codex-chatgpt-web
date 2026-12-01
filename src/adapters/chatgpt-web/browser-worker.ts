@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { learnChatGptWebMessageCharCap, learnedChatGptWebMessageCharCap } from "../../chatgpt-web-models";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { observeChatGptAttachmentUploads } from "./attachment-upload";
@@ -409,6 +410,7 @@ export class ChatGptSubmissionRejectionObserver {
   private alertBaseline?: JSHandle<{ hasNewSizeError(): boolean }>;
   private sawOwnedRequest = false;
   private alertFailure?: ChatGptWebAdapterError;
+  private sizeRejected = false;
 
   constructor(private readonly onRejected?: (error: ChatGptWebAdapterError) => void) {}
 
@@ -483,7 +485,13 @@ export class ChatGptSubmissionRejectionObserver {
       .catch(() => undefined));
   }
 
+  /** True once this observer attributed a failure to ChatGPT's own input-size rejection. */
+  sawSizeRejection(): boolean {
+    return this.sizeRejected;
+  }
+
   private sizeError(): ChatGptWebAdapterError {
+    this.sizeRejected = true;
     return new ChatGptWebAdapterError(
       "ChatGPT rejected this message because it exceeds the selected mode's input-size limit. Reduce the context or compact with another model before retrying.",
       { status: 400, errorType: "invalid_request_error", code: "context_length_exceeded", retryable: false },
@@ -4838,6 +4846,7 @@ export class ChatGptBrowserWorker {
     const originalAbortSignal = turn.abortSignal;
     const rejectionAbort = new AbortController();
     const submissionRejection = new ChatGptSubmissionRejectionObserver(error => rejectionAbort.abort(error));
+    let transportMaxMessageChars: number | undefined;
     const streamDiagnostics = new ChatGptStreamDiagnostics(state => {
       console.info(`[chatgpt-web] stream_lifecycle ${JSON.stringify({ traceId: turn.traceId, ...state })}`);
     });
@@ -4866,6 +4875,7 @@ export class ChatGptBrowserWorker {
         stages: multipartStages, finalPrompt, estimatedInputTokens, finalMessageTokens,
         maxMessageChars, stageMessageTokens, maxStageMessageTokens, maxStageChars, stagingMode,
       } = checkChatGptWebTransport(prepared, turn.modelId, requestedMode, browserCapabilities, turn.modelFamily, transactionId);
+      transportMaxMessageChars = maxMessageChars;
       // Pro's inert context uploads have always used 5.6 Sol. Pin that existing
       // transport explicitly now that Latest/GPT-6 uses 6 Sol at lower efforts.
       // The final answer still selects and verifies the requested Pro family.
@@ -5658,6 +5668,21 @@ export class ChatGptBrowserWorker {
       } else if (!(error instanceof DOMException && error.name === "AbortError")
         && !(error instanceof ChatGptWebAdapterError && error.code === "client_cancelled")) {
         error = await submissionRejection.failure() ?? error;
+      }
+      // A size rejection means ChatGPT accepts less than this transport assumed. Learn a smaller
+      // per-message cap so the next compilation splits into more, smaller parts, and let the
+      // caller retry: nothing was processed, and the retry cannot rebuild the same oversized message.
+      if (error instanceof ChatGptWebAdapterError && error.code === "context_length_exceeded"
+        && transportMaxMessageChars !== undefined && submissionRejection.sawSizeRejection()
+        && learnChatGptWebMessageCharCap(transportMaxMessageChars)) {
+        console.warn(`[chatgpt-web] size_rejection_learned ${JSON.stringify({
+          traceId: turn.traceId, rejectedMaxMessageChars: transportMaxMessageChars,
+          learnedCap: learnedChatGptWebMessageCharCap(),
+        })}`);
+        error = new ChatGptWebAdapterError(
+          "ChatGPT rejected a message as too large. The per-message size limit was reduced; retrying with smaller parts.",
+          { status: 503, errorType: "server_error", code: "message_size_adapted", retryable: true },
+        );
       }
       if (error instanceof DOMException && error.name === "AbortError"
         && turn.abortSignal?.reason instanceof ChatGptCompactionHandoffAccepted) {

@@ -15,6 +15,11 @@ import {
   CHATGPT_WEB_ZERO_RISK_PRO_BACKEND_MODEL,
   CHATGPT_WEB_ZERO_RISK_PRO_MODEL_ROUTE,
   CHATGPT_WEB_MODEL_ROUTES,
+  CHATGPT_WEB_PLUS_MEASURED_MESSAGE_CHAR_CAP,
+  CHATGPT_WEB_MIN_LEARNED_MESSAGE_CHAR_CAP,
+  learnChatGptWebMessageCharCap,
+  learnedChatGptWebMessageCharCap,
+  resetLearnedChatGptWebMessageCharCap,
   requireChatGptWebModelRoute,
   resolveChatGptWebContextLimits,
   resolveChatGptWebTransportLimits,
@@ -174,7 +179,7 @@ describe("fixed ChatGPT Web model routes", () => {
       browserComposerCharLimit: 211_256,
     });
     expect(resolveChatGptWebTransportLimits(CHATGPT_WEB_BACKEND_MODEL, "medium", plus)).toEqual({
-      browserComposerCharLimit: 500_000,
+      browserComposerCharLimit: CHATGPT_WEB_PLUS_MEASURED_MESSAGE_CHAR_CAP,
     });
     expect(() => resolveChatGptWebContextLimits(CHATGPT_WEB_BACKEND_MODEL, "xhigh", plus))
       .toThrow("unavailable effort");
@@ -224,7 +229,7 @@ describe("fixed ChatGPT Web model routes", () => {
       expect(resolveChatGptWebContextLimits(CHATGPT_WEB_BACKEND_MODEL, effort, plus, "6"))
         .toMatchObject({ contextWindow: 90_000, autoCompactTokenLimit: 80_000 });
       expect(resolveChatGptWebContextLimits(CHATGPT_WEB_BACKEND_MODEL, effort, enabled, "6"))
-        .toMatchObject({ contextWindow: 120_000, autoCompactTokenLimit: 110_000 });
+        .toMatchObject({ contextWindow: 120_000, autoCompactTokenLimit: 90_000 });
       expect(resolveChatGptWebTransportLimits(CHATGPT_WEB_BACKEND_MODEL, effort, enabled))
         .toEqual(resolveChatGptWebTransportLimits(CHATGPT_WEB_BACKEND_MODEL, effort, plus));
     }
@@ -234,7 +239,7 @@ describe("fixed ChatGPT Web model routes", () => {
       .toThrow("unavailable effort");
     expect(resolveChatGptWebContextLimits(CHATGPT_WEB_BACKEND_MODEL, "xhigh", {
       ...enabled, extraHighAvailable: true,
-    }, "6")).toMatchObject({ contextWindow: 120_000, autoCompactTokenLimit: 110_000 });
+    }, "6")).toMatchObject({ contextWindow: 120_000, autoCompactTokenLimit: 90_000 });
   });
 
   test("publishes Luna's real model window without early native compaction", () => {
@@ -389,5 +394,27 @@ describe("fixed ChatGPT Web model routes", () => {
       expect(() => routeChatGptWebRequest(parsed(model, "max"), { ...config, proAvailable: false })).toThrow("not available");
     }
     expect(new Set(keys).size).toBe(3);
+  });
+});
+
+describe("learned ChatGPT message size cap", () => {
+  const plusAccount = { localToolsEnabled: false, solAvailable: true, extraHighAvailable: false, proAvailable: false };
+  test("shrinks on a size rejection, never grows, respects the floor and resets", () => {
+    resetLearnedChatGptWebMessageCharCap();
+    try {
+      expect(learnedChatGptWebMessageCharCap()).toBeUndefined();
+      expect(learnChatGptWebMessageCharCap(224_000)).toBe(true);
+      expect(learnedChatGptWebMessageCharCap()).toBe(190_400);
+      expect(resolveChatGptWebTransportLimits(CHATGPT_WEB_BACKEND_MODEL, "medium", plusAccount))
+        .toEqual({ browserComposerCharLimit: 190_400 });
+      expect(learnChatGptWebMessageCharCap(300_000)).toBe(false);
+      expect(learnedChatGptWebMessageCharCap()).toBe(190_400);
+      expect(learnChatGptWebMessageCharCap(10_000)).toBe(true);
+      expect(learnedChatGptWebMessageCharCap()).toBe(CHATGPT_WEB_MIN_LEARNED_MESSAGE_CHAR_CAP);
+      expect(learnChatGptWebMessageCharCap(10_000)).toBe(false);
+    } finally {
+      resetLearnedChatGptWebMessageCharCap();
+    }
+    expect(learnedChatGptWebMessageCharCap()).toBeUndefined();
   });
 });

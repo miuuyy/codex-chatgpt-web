@@ -45,6 +45,38 @@ export const CHATGPT_WEB_INSTANT_COMPOSER_CHAR_LIMIT = 211_256;
 // model; 530,000 were rejected with message_length_exceeds_limit even at 67k
 // tokens. Keep headroom below that independent server boundary.
 export const CHATGPT_WEB_MEDIUM_HIGH_COMPOSER_CHAR_LIMIT = 500_000;
+// Measured 2026-12-01 on Plus: multipart messages up to 225,550 chars were accepted and every
+// message of 229,247 chars or more was rejected with HTTP 413, at medium and high effort alike,
+// far below the 500,000 above. Stay just under the largest accepted message; the real limit lies
+// between 225,550 and 229,247, and a rejection teaches a lower cap (learnChatGptWebMessageCharCap).
+export const CHATGPT_WEB_PLUS_MEASURED_MESSAGE_CHAR_CAP = 224_000;
+/** Smallest per-message size the adaptive limit may learn; below this multipart cannot help. */
+export const CHATGPT_WEB_MIN_LEARNED_MESSAGE_CHAR_CAP = 100_000;
+const CHATGPT_WEB_LEARNED_MESSAGE_CHAR_MARGIN = 0.85;
+let learnedMessageCharCap: number | undefined;
+/**
+ * Remember that ChatGPT rejected a message of `rejectedChars`, so later compilations in this
+ * process split into more, smaller parts. Returns true when the learned cap actually shrank.
+ */
+export function learnChatGptWebMessageCharCap(rejectedChars: number): boolean {
+  if (!Number.isFinite(rejectedChars) || rejectedChars <= 0) return false;
+  const next = Math.max(
+    CHATGPT_WEB_MIN_LEARNED_MESSAGE_CHAR_CAP,
+    Math.floor(rejectedChars * CHATGPT_WEB_LEARNED_MESSAGE_CHAR_MARGIN),
+  );
+  if (learnedMessageCharCap !== undefined && next >= learnedMessageCharCap) return false;
+  learnedMessageCharCap = next;
+  return true;
+}
+export function learnedChatGptWebMessageCharCap(): number | undefined {
+  return learnedMessageCharCap;
+}
+export function resetLearnedChatGptWebMessageCharCap(): void {
+  learnedMessageCharCap = undefined;
+}
+function applyLearnedCharCap(limit: number): number {
+  return learnedMessageCharCap === undefined ? limit : Math.min(limit, learnedMessageCharCap);
+}
 /** Hidden ChatGPT product prompt and Codex Native schema reserve included in usage estimates. */
 export const CHATGPT_WEB_PLATFORM_RESERVE_TOKENS = 8_192;
 /** Reserve for each attachment in the final browser message; inert stages carry no images. */
@@ -107,7 +139,7 @@ export const CHATGPT_WEB_GPT6_SOL_BIGGER_AUTO_COMPACT_TOKEN_LIMIT = 220_000;
 // codes at 127k estimated input tokens. At 144k both lost the entire first part.
 // Keep headroom below the passing result, with compaction before the ceiling.
 export const CHATGPT_WEB_GPT6_PLUS_BIGGER_CONTEXT_WINDOW = 120_000;
-export const CHATGPT_WEB_GPT6_PLUS_BIGGER_AUTO_COMPACT_TOKEN_LIMIT = 110_000;
+export const CHATGPT_WEB_GPT6_PLUS_BIGGER_AUTO_COMPACT_TOKEN_LIMIT = 90_000;
 
 export interface ChatGptWebContextLimits {
   contextWindow: number;
@@ -232,10 +264,11 @@ export function resolveChatGptWebTransportLimits(
   }
   if (!capabilities.proAvailable) {
     if (effort === "low") {
-      return { browserComposerCharLimit: CHATGPT_WEB_INSTANT_COMPOSER_CHAR_LIMIT };
+      return { browserComposerCharLimit: applyLearnedCharCap(Math.min(
+        CHATGPT_WEB_INSTANT_COMPOSER_CHAR_LIMIT, CHATGPT_WEB_PLUS_MEASURED_MESSAGE_CHAR_CAP)) };
     }
     if (effort === "medium" || effort === "high" || (effort === "xhigh" && capabilities.extraHighAvailable)) {
-      return { browserComposerCharLimit: CHATGPT_WEB_MEDIUM_HIGH_COMPOSER_CHAR_LIMIT };
+      return { browserComposerCharLimit: applyLearnedCharCap(CHATGPT_WEB_PLUS_MEASURED_MESSAGE_CHAR_CAP) };
     }
     throw new Error(`ChatGPT Plus transport limit is not defined for unavailable effort: ${effort}`);
   }
@@ -244,20 +277,20 @@ export function resolveChatGptWebTransportLimits(
       browserMessageTokenLimit: CHATGPT_WEB_PRO_STANDARD_MESSAGE_TOKEN_LIMIT,
       // Rechecked 2026-11-23 on Pro: 6.2 Instant accepted 500,000 chars and rejected 545,000
       // with message_length_exceeds_limit.
-      browserComposerCharLimit: modelFamily === "6.2"
+      browserComposerCharLimit: applyLearnedCharCap(modelFamily === "6.2"
         ? CHATGPT_WEB_PRO_REASONING_COMPOSER_CHAR_LIMIT
-        : CHATGPT_WEB_PRO_INSTANT_COMPOSER_CHAR_LIMIT,
+        : CHATGPT_WEB_PRO_INSTANT_COMPOSER_CHAR_LIMIT),
     };
   }
   if (effort === "max") {
     return {
       browserMessageTokenLimit: CHATGPT_WEB_PRO_MODEL_MESSAGE_TOKEN_LIMIT,
-      browserComposerCharLimit: CHATGPT_WEB_PRO_MODEL_COMPOSER_CHAR_LIMIT,
+      browserComposerCharLimit: applyLearnedCharCap(CHATGPT_WEB_PRO_MODEL_COMPOSER_CHAR_LIMIT),
     };
   }
   return {
     browserMessageTokenLimit: CHATGPT_WEB_PRO_STANDARD_MESSAGE_TOKEN_LIMIT,
-    browserComposerCharLimit: CHATGPT_WEB_PRO_REASONING_COMPOSER_CHAR_LIMIT,
+    browserComposerCharLimit: applyLearnedCharCap(CHATGPT_WEB_PRO_REASONING_COMPOSER_CHAR_LIMIT),
   };
 }
 
