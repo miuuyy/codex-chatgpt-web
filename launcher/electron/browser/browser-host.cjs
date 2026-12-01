@@ -1495,6 +1495,7 @@ class BrowserHost {
     acquisitionSignal,
     initialUrl,
     profileId,
+    conversationIntent,
   ) {
     const args = [
       traceId,
@@ -1506,7 +1507,9 @@ class BrowserHost {
       providerOrSignal,
       acquisitionSignal,
     ];
-    if (profileId !== undefined && profileId !== null) {
+    if (conversationIntent !== undefined) {
+      args.push(initialUrl ?? null, profileId ?? null, conversationIntent);
+    } else if (profileId !== undefined && profileId !== null) {
       args.push(initialUrl ?? null, profileId);
     } else if (initialUrl !== undefined) {
       args.push(initialUrl);

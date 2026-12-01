@@ -259,6 +259,9 @@ export class WebTurnEngine {
           localBrowser: this.localBrowser,
           turnTraceId,
           conversationKey,
+          conversationIntent: hasPriorAssistantReply
+            ? "resume"
+            : !forceNewConversation && failoverAttempt === 0 ? "new" : "unknown",
           ...(initialUrl ? { initialUrl } : {}),
           ...(currentProfileId ? { profileId: currentProfileId } : {}),
           abortSignal: turnRegistration.signal,
@@ -1410,6 +1413,11 @@ export class WebTurnEngine {
           turnTraceId,
           conversationKey,
           ...(request.connectorIdentity ? { connectorIdentity: request.connectorIdentity } : {}),
+          conversationIntent: effectiveExistingId || request.isNewConversation === false
+            ? "resume"
+            : request.isNewConversation === true && !forceNewConversation && failoverAttempt === 0
+              ? "new"
+              : "unknown",
           ...(initialUrl ? { initialUrl } : {}),
           ...(currentProfileId ? { profileId: currentProfileId } : {}),
           abortSignal: turnRegistration.signal,

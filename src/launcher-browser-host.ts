@@ -533,6 +533,7 @@ export type LauncherTurnActivity =
       connectorIdentity?: string;
       provider?: string;
       requireRetainedConversation?: boolean;
+      conversationIntent?: "new" | "resume" | "unknown";
       initialUrl?: string;
       profileId?: string;
     }

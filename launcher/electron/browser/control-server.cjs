@@ -319,6 +319,17 @@ class BrowserControlServer {
       if (body.requireRetainedConversation === true && body.conversationKey === undefined) {
         throw new Error("requireRetainedConversation requires conversationKey");
       }
+      if (body.conversationIntent !== undefined) {
+        if (request.url !== "/v1/turn/start") {
+          throw new Error("conversationIntent is only valid for a turn start");
+        }
+        if (!["new", "resume", "unknown"].includes(body.conversationIntent)) {
+          throw new Error("conversationIntent is invalid");
+        }
+        if (body.conversationIntent === "new" && body.requireRetainedConversation === true) {
+          throw new Error("New conversation intent conflicts with requireRetainedConversation");
+        }
+      }
       if (body.connectorIdentity !== undefined && body.conversationKey === undefined) {
         throw new Error("connectorIdentity requires conversationKey");
       }
@@ -392,7 +403,16 @@ class BrowserControlServer {
           const normalizedProfileId = typeof body.profileId === "string" && body.profileId.trim()
             ? body.profileId.trim().toLowerCase()
             : undefined;
-          if (normalizedProfileId !== undefined) {
+          if (body.conversationIntent !== undefined) {
+            lease = await host.beginTurn(
+              ...baseArguments,
+              body.provider || host.provider || "m365",
+              acquisition.signal,
+              body.initialUrl ?? null,
+              normalizedProfileId ?? null,
+              body.conversationIntent,
+            );
+          } else if (normalizedProfileId !== undefined) {
             lease = await host.beginTurn(
               ...baseArguments,
               body.provider,

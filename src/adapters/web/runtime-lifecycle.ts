@@ -50,6 +50,7 @@ export async function acquireWebTurnSurface(options: {
   conversationKey?: string;
   connectorIdentity?: string;
   omitConnectorIdentity?: boolean;
+  conversationIntent?: "new" | "resume" | "unknown";
   initialUrl?: string;
   profileId?: string;
   abortSignal?: AbortSignal;
@@ -116,6 +117,9 @@ export async function acquireWebTurnSurface(options: {
             : {}),
           provider: definition.browser.launcherProviderId,
           requireRetainedConversation: false,
+          ...(options.conversationIntent
+            ? { conversationIntent: options.conversationIntent }
+            : {}),
           ...(initialUrl ? { initialUrl } : {}),
           ...(profileId ? { profileId } : {}),
         },

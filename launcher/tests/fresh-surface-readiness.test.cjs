@@ -1,0 +1,171 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const {
+  resolveFreshTextTarget,
+  matchesFreshTextTarget,
+  verifyFreshTextSurface,
+} = require("../electron/browser/fresh-surface-readiness.cjs");
+
+const targets = {
+  chatgpt: "https://chatgpt.com/",
+  gemini: "https://gemini.google.com/app",
+  "ai-studio": "https://aistudio.google.com/prompts/new_chat?model=gemini-4-hydrogen",
+  m365: "https://m365.cloud.microsoft/chat",
+};
+
+function fixture(providerId = "chatgpt") {
+  const url = targets[providerId];
+  const identity = {
+    providerId,
+    profileId: "default",
+    partition: `persist:test-${providerId}`,
+    surfaceKind: "text-chat",
+    bootstrapTarget: url,
+  };
+  const state = {
+    url,
+    destroyed: false,
+    auth: {
+      url,
+      authenticated: true,
+      composer: true,
+      profileMenu: true,
+      accountControl: true,
+    },
+    result: { url, ready: true },
+    evaluations: 0,
+  };
+  const provider = {
+    id: providerId,
+    probeAuthentication: async () => state.auth,
+  };
+  const contents = {
+    getURL: () => state.url,
+    isDestroyed: () => state.destroyed,
+    executeJavaScript: async () => {
+      state.evaluations++;
+      return state.result;
+    },
+  };
+  return {
+    state,
+    identity,
+    provider,
+    contents,
+    verify: () => verifyFreshTextSurface(provider, contents, identity),
+  };
+}
+
+test("Fresh text targets accept exact provider home and model URLs", () => {
+  for (const [providerId, url] of Object.entries(targets)) {
+    assert.equal(resolveFreshTextTarget(providerId, url), url);
+    assert.equal(matchesFreshTextTarget(providerId, url, url), true);
+  }
+});
+
+test("Fresh text targets reject resume, auth, unknown origin and ambiguous query parameters", () => {
+  const invalid = [
+    ["chatgpt", "https://chatgpt.com/c/abc123456"],
+    ["chatgpt", "https://chatgpt.com/?temporary-chat=true"],
+    ["chatgpt", "https://chatgpt.com.evil.example/"],
+    ["chatgpt", "https://user@chatgpt.com/"],
+    ["chatgpt", "https://auth.openai.com/"],
+    ["gemini", "https://gemini.google.com/app/abc123456"],
+    ["gemini", "https://gemini.google.com/app#conversation"],
+    ["m365", "https://m365.cloud.microsoft/chat?conversationId=abc123456"],
+    ["m365", "https://login.microsoftonline.com/"],
+    ["ai-studio", "https://aistudio.google.com/prompts/abc123456"],
+    ["ai-studio", "https://aistudio.google.com/prompts/new_chat"],
+    ["ai-studio", `${targets["ai-studio"]}&model=gemini-2`],
+    ["ai-studio", `${targets["ai-studio"]}&other=true`],
+    ["unknown", targets.chatgpt],
+    ["chatgpt", "not-a-url"],
+  ];
+  for (const [providerId, url] of invalid) {
+    assert.equal(resolveFreshTextTarget(providerId, url), null, url);
+  }
+});
+
+test("Fresh text targets exclude specialized AI Studio models and distinguish model identity", () => {
+  for (const model of [
+    "gemini-2.5-pro-preview-tts",
+    "gemini-3-pro-image",
+    "gemini-live",
+    "gemini-audio",
+    "gemini-robotics",
+  ]) {
+    assert.equal(resolveFreshTextTarget(
+      "ai-studio",
+      `https://aistudio.google.com/prompts/new_chat?model=${model}`,
+    ), null);
+  }
+  assert.equal(matchesFreshTextTarget(
+    "ai-studio",
+    targets["ai-studio"],
+    "https://aistudio.google.com/prompts/new_chat?model=gemini-2.5-pro",
+  ), false);
+});
+
+test("Readiness requires authentication and successful read-only DOM evidence for each provider", async () => {
+  for (const providerId of Object.keys(targets)) {
+    const f = fixture(providerId);
+    assert.equal(await f.verify(), true, providerId);
+    assert.equal(f.state.evaluations, 1);
+    f.state.result.ready = false;
+    assert.equal(await f.verify(), false, providerId);
+  }
+});
+
+test("Readiness rejects missing account evidence, login and authentication fallback", async () => {
+  for (const patch of [
+    { authenticated: false },
+    { composer: false },
+    { profileMenu: false },
+    { loginControl: true },
+    { signInButton: true },
+  ]) {
+    const f = fixture();
+    Object.assign(f.state.auth, patch);
+    assert.equal(await f.verify(), false);
+    assert.equal(f.state.evaluations, 0);
+  }
+  const gemini = fixture("gemini");
+  gemini.state.auth.accountControl = false;
+  assert.equal(await gemini.verify(), false);
+});
+
+test("Readiness fails closed for identity mismatch, destroyed contents and navigation changes", async () => {
+  for (const mutate of [
+    f => { f.identity.surfaceKind = "speech"; },
+    f => { f.identity.providerId = "gemini"; },
+    f => { f.state.destroyed = true; },
+    f => { f.state.url = "https://chatgpt.com/c/abc123456"; },
+    f => { f.state.auth.url = "https://auth.openai.com/"; },
+    f => { f.state.result.url = "https://chatgpt.com/c/abc123456"; },
+  ]) {
+    const f = fixture();
+    mutate(f);
+    assert.equal(await f.verify(), false);
+  }
+  const changed = fixture();
+  changed.contents.executeJavaScript = async () => {
+    changed.state.url = "https://chatgpt.com/c/abc123456";
+    return changed.state.result;
+  };
+  assert.equal(await changed.verify(), false);
+});
+
+test("Readiness probe errors do not propagate to foreground acquisition", async () => {
+  const authFailure = fixture();
+  authFailure.provider.probeAuthentication = async () => {
+    throw new Error("authentication probe failed");
+  };
+  assert.equal(await authFailure.verify(), false);
+  const domFailure = fixture();
+  domFailure.contents.executeJavaScript = async () => {
+    throw new Error("renderer unavailable");
+  };
+  assert.equal(await domFailure.verify(), false);
+});

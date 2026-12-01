@@ -353,6 +353,63 @@ test("browser control server rejects malformed retained-conversation contracts",
     assert.equal((await post({ conversationKey: "ABC" })).status, 400);
     assert.equal((await post({ requireRetainedConversation: true })).status, 400);
     assert.equal((await post({ connectorIdentity: "Codex Native2" })).status, 400);
+    assert.equal((await post({ conversationIntent: "invalid" })).status, 400);
+    assert.equal((await post({ conversationIntent: true })).status, 400);
+    assert.equal((await post({
+      conversationKey: "a".repeat(64),
+      conversationIntent: "new",
+      requireRetainedConversation: true,
+    })).status, 400);
+  } finally {
+    await server.close();
+  }
+});
+
+test("browser control server forwards explicit conversation intent without changing legacy requests", async () => {
+  const calls = [];
+  const server = await new BrowserControlServer({
+    logger: { info() {}, warn() {} },
+    getBrowserHost: () => ({
+      provider: "m365",
+      beginTurn: (...args) => {
+        calls.push(args);
+        return {
+          surfaceId: "launcher_surface_id_0123456789AB",
+          tabId: "tab-1",
+          reused: false,
+          connectorBound: false,
+        };
+      },
+    }),
+    getPreferences: () => ({}),
+  }).start();
+  const descriptor = server.descriptor();
+  const post = (body, path = "/v1/turn/start") => fetch(`${descriptor.endpoint}${path}`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${descriptor.token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      traceId: "abcdef123456",
+      helperPid: process.pid,
+      conversationKey: "a".repeat(64),
+      ...body,
+    }),
+  });
+  try {
+    for (const intent of ["new", "resume", "unknown"]) {
+      const response = await post({ conversationIntent: intent });
+      assert.equal(response.status, 200);
+      await response.json();
+      assert.deepEqual(calls.at(-1).slice(8), [null, null, intent]);
+    }
+    const legacy = await post({});
+    assert.equal(legacy.status, 200);
+    await legacy.json();
+    assert.equal(calls.at(-1).length, 7);
+    assert.equal((await post({ conversationIntent: "new" }, "/v1/turn/heartbeat")).status, 400);
+    assert.equal(calls.length, 4);
   } finally {
     await server.close();
   }

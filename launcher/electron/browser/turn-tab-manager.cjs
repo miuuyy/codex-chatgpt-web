@@ -9,6 +9,8 @@ const {
 const { M365BrowserProvider } = require("./providers/m365/m365-browser-provider.cjs");
 const { TurnTabScheduler, TurnTabWaitTimeoutError } = require("./turn-tab-scheduler.cjs");
 const { FreshSurfacePool } = require("./fresh-surface-pool.cjs");
+const { resolveFreshTextTarget, verifyFreshTextSurface } = require("./fresh-surface-readiness.cjs");
+const { createFreshTextSurface } = require("./fresh-surface-prewarm.cjs");
 
 const IDLE_BROWSER_URL = "data:text/html;charset=utf-8,%3C!doctype%20html%3E%3Chtml%3E%3Chead%3E%3Cmeta%20charset%3D%22utf-8%22%3E%3Ctitle%3ECodex%20Web%20GPT%3C%2Ftitle%3E%3C%2Fhead%3E%3Cbody%3E%3C%2Fbody%3E%3C%2Fhtml%3E#codex-web-gpt-browser-host";
 const PRIMARY_VIEW_BOOTSTRAP_TIMEOUT_MS = 10_000;
@@ -197,6 +199,10 @@ class TurnTabManager {
     this.freshSurfacePool = new FreshSurfacePool({
       enabled: !standalone && freshPoolEnabled === true,
       dispose: surface => {
+        if (typeof surface.dispose === "function") {
+          surface.dispose();
+          return;
+        }
         this.host.backgroundWorkerHost?.detachView?.(surface.view);
         const contents = surface.view?.webContents;
         if (contents && !contents.isDestroyed()) {
@@ -428,11 +434,43 @@ class TurnTabManager {
       throw new Error(`Browser is busy with ${this.host.manualOperation}`);
     }
     this.resolveTargetProfileId(providerObj, activeProfileId);
+    const pending = this.pendingAllocations.get(traceId);
+    const freshClaim = pending?.freshClaim;
+    const freshIdentity = freshClaim
+      ? this.resolveFreshIdentity(providerObj, activeProfileId, conversationKey, resolvedInitialUrl)
+      : null;
+    let useFreshSurface = Boolean(
+      freshClaim && freshIdentity
+      && freshIdentity.partition === targetPartition
+      && freshIdentity.bootstrapTarget === freshClaim.identity.bootstrapTarget
+      && freshClaim.identity.profileId === activeProfileId
+      && freshClaim.surface.isCurrent(freshClaim.documentGeneration)
+    );
+    if (useFreshSurface) {
+      useFreshSurface = await verifyFreshTextSurface(
+        providerObj, freshClaim.surface.view.webContents, freshIdentity,
+        { signal },
+      );
+      signal?.throwIfAborted();
+      if (this.destroyed) throw new Error("Browser host destroyed");
+      if (this.userCancelledTurnOwners.has(traceId)) {
+        throw new BrowserTurnCancelledError(traceId);
+      }
+      if (this.host.manualOperation) {
+        throw new Error(`Browser is busy with ${this.host.manualOperation}`);
+      }
+      useFreshSurface = useFreshSurface
+        && freshClaim.surface.isCurrent(freshClaim.documentGeneration)
+        && Boolean(this.resolveFreshIdentity(
+          providerObj, activeProfileId, conversationKey, resolvedInitialUrl,
+        ));
+    }
+    if (freshClaim && !useFreshSurface) freshClaim.surface.dispose();
     // Allocate the ordinal immediately before creating the surface.
     const ordinal = Array.from({ length: MAX_BROWSER_TABS }, (_unused, index) => index + 1)
       .find(candidate => ![...this.turnTabs.values()].some(tab => tab.ordinal === candidate));
     if (!ordinal) throw new Error("Browser tab allocation is inconsistent");
-    const view = new WebContentsView({
+    const view = useFreshSurface ? freshClaim.surface.view : new WebContentsView({
       webPreferences: {
         partition: targetPartition,
         contextIsolation: true,
@@ -461,11 +499,12 @@ class TurnTabManager {
       label: isBotTab ? `[BOT] ${labelPrefix} ${ordinal}` : `${labelPrefix} ${ordinal}`,
       pageTitle: providerObj.getFallbackTitle(),
       url: bootstrapUrl,
-      loading: true,
+      loading: !useFreshSurface,
       message: `${providerObj.displayName} is working`,
       initializingSurface: true,
-      bootstrapReady: false,
-      rendererReady: false,
+      acquisitionKind: useFreshSurface ? "fresh_pool" : "cold",
+      bootstrapReady: useFreshSurface,
+      rendererReady: useFreshSurface,
       attachedToMainWindow: false,
       warmGraceActive: false,
       warmThrottleTimer: null,
@@ -488,6 +527,7 @@ class TurnTabManager {
       providerObj.onPrimarySessionCreated?.(view.webContents.session, this.host);
     }
     providerObj.bindTurnContents(this.host, tab);
+    if (useFreshSurface) freshClaim.surface.releaseGuards();
     await (this.host.initializeTurnTab || this.initializeTurnTab).call(this.host, tab, signal);
     return tab;
   }
@@ -508,6 +548,7 @@ class TurnTabManager {
         const urlMatcher = targetUrl.startsWith("https://")
           ? (current) => current === targetUrl || providerObj.isAllowedNavigation(current)
           : null;
+        if (tab.acquisitionKind !== "fresh_pool") {
         try {
           await loadCommittedBrowserSurface(
             contents,
@@ -538,6 +579,7 @@ class TurnTabManager {
               { isCommittedUrl: urlMatcher },
             );
           }
+        }
         }
         signal?.throwIfAborted();
         await providerObj.markOwnedSurface(tab);
@@ -887,12 +929,91 @@ class TurnTabManager {
   reserveFreshSurface(identity) {
     if (!this.freshSurfacePool.enabled || this.destroyed
       || this.host.manualOperation || this.host.loginOperation
+      || this.host.externalChromeLogin?.getState?.()?.active
       || this.scheduler.pendingCount() > 0
       || !identity || !this.hasProvider(identity.providerId)) return null;
     const providerObj = this.resolveProvider(identity.providerId);
     if (this.occupiedSurfaceCount() >= MAX_BROWSER_TABS
       || this.occupiedSurfaceCount(providerObj.id) >= providerObj.maxSurfaces) return null;
     return this.freshSurfacePool.reserve(identity);
+  }
+
+  resolveFreshIdentity(providerObj, profileId, conversationKey, initialUrl) {
+    if (!this.freshSurfacePool.enabled || this.destroyed
+      || this.host.manualOperation || this.host.loginOperation
+      || this.host.externalChromeLogin?.getState?.()?.active
+      || !this.host.backgroundWorkerHost) return null;
+    const resolvedProfileId = this.resolveTargetProfileId(providerObj, profileId);
+    const profile = providerObj.getProfiles?.().find(item => item.id === resolvedProfileId);
+    const authenticated = profile
+      ? profile.authenticated === true
+      : !providerObj.isProfileSupported?.()
+        && this.host.authenticatedByProvider?.[providerObj.id] === true;
+    if (!authenticated) return null;
+    const { bootstrapUrl, conversationId } = resolveTurnTabBootstrapUrl(
+      providerObj, conversationKey, resolvedProfileId, initialUrl,
+    );
+    if (conversationId) return null;
+    const bootstrapTarget = resolveFreshTextTarget(providerObj.id, bootstrapUrl);
+    if (!bootstrapTarget) return null;
+    const partition = providerObj.partitionForProfile?.(resolvedProfileId) || providerObj.partition;
+    if (typeof partition !== "string" || !partition.trim()) return null;
+    return {
+      providerId: providerObj.id,
+      profileId: resolvedProfileId,
+      partition,
+      surfaceKind: "text-chat",
+      bootstrapTarget,
+    };
+  }
+
+  async prewarmFreshSurface(identity) {
+    if (!identity) return false;
+    const reservation = this.reserveFreshSurface(identity);
+    if (!reservation) return false;
+    const { token, signal } = reservation;
+    let surface;
+    try {
+      const providerObj = this.resolveProvider(identity.providerId);
+      await this._waitAiStudioReopenCooldown(identity.providerId, undefined, signal);
+      const current = this.resolveFreshIdentity(
+        providerObj, identity.profileId, undefined, identity.bootstrapTarget,
+      );
+      if (!current || current.partition !== identity.partition
+        || current.bootstrapTarget !== identity.bootstrapTarget) return false;
+      surface = await createFreshTextSurface({
+        identity,
+        provider: providerObj,
+        workerHost: this.host.backgroundWorkerHost,
+        signal,
+        createView: partition => new WebContentsView({
+          webPreferences: {
+            partition,
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
+            spellcheck: true,
+            backgroundThrottling: false,
+          },
+        }),
+        configureSession: session => {
+          providerObj.onPrimarySessionCreated?.(session, this.host);
+        },
+        loadSurface: loadCommittedBrowserSurface,
+        onInvalidated: reason => this.freshSurfacePool.discard(token, reason),
+      });
+      const published = this.freshSurfacePool.publish(token, surface, {
+        verified: surface.isCurrent(surface.documentGeneration),
+        identity,
+        documentGeneration: surface.documentGeneration,
+      });
+      return published;
+    } catch {
+      surface?.dispose();
+      return false;
+    } finally {
+      this.freshSurfacePool.finish(token);
+    }
   }
 
   _hasCapacityForNewTab(providerObj) {
@@ -965,6 +1086,7 @@ class TurnTabManager {
     acquisitionSignal,
     initialUrl = null,
     profileId = null,
+    conversationIntent = "unknown",
   ) {
     const providerId = typeof providerOrSignal === "string" ? providerOrSignal : "m365";
     const signal = typeof providerOrSignal === "string" ? acquisitionSignal : providerOrSignal;
@@ -978,6 +1100,8 @@ class TurnTabManager {
     const sameKeyWaitDeadline = this.sameKeyWaitTimeoutMs > 0 ? Date.now() + this.sameKeyWaitTimeoutMs : 0;
     let sameKeyWaitMs = 0;
     let slotWaitMs = 0;
+    let freshClaim = null;
+    let freshIdentity = null;
 
     while (true) {
       signal?.throwIfAborted();
@@ -1126,8 +1250,26 @@ class TurnTabManager {
         throw new TurnTabWaitTimeoutError("Timed out waiting for active conversation tab");
       }
 
-      // Foreground cold allocation takes priority over speculative surfaces.
-      // Compatible claiming will be integrated after provider readiness hooks.
+      // Retained conversations always take precedence over an unowned surface.
+      // Only explicitly new text conversations can claim an exact fresh target.
+      freshIdentity = conversationIntent === "new"
+        ? this.resolveFreshIdentity(providerObj, activeProfileId, conversationKey, initialUrl)
+        : null;
+      const cooldownActive = providerId === "ai-studio"
+        && Date.now() - (this.lastClosedAtByProvider.get(providerId) || 0)
+          < this.aiStudioReopenCooldownMs;
+      if (freshIdentity && !cooldownActive) {
+        freshClaim = this.freshSurfacePool.claim(freshIdentity);
+        if (freshClaim && freshClaim.surface.isCurrent?.(freshClaim.documentGeneration)) {
+          break;
+        }
+        if (freshClaim) {
+          freshClaim.surface.dispose?.();
+          freshClaim = null;
+        }
+      }
+
+      // Foreground cold allocation takes priority over incompatible speculation.
       if (this.occupiedSurfaceCount(providerId) >= providerObj.maxSurfaces) {
         this.freshSurfacePool.invalidate(
           identity => identity.providerId === providerId,
@@ -1174,6 +1316,7 @@ class TurnTabManager {
       break;
     }
 
+    if (!freshClaim) {
     providerObj.prepareAllocation(
       this.turnTabs,
       conversationKey,
@@ -1188,6 +1331,7 @@ class TurnTabManager {
         throw new TurnTabWaitTimeoutError("Timed out waiting for an available browser tab slot");
       }
     }
+    }
     // Reserve capacity and conversation identity before any asynchronous creation.
     const reservation = {
       traceId,
@@ -1196,6 +1340,8 @@ class TurnTabManager {
       connectorIdentity,
       provider: providerId,
       profileId: activeProfileId,
+      conversationIntent,
+      freshClaim,
       status: "running",
     };
     this.pendingAllocations.set(traceId, reservation);
@@ -1222,6 +1368,7 @@ class TurnTabManager {
       tab = await createTab.call(this.host, ...createTabArgs);
       signal?.throwIfAborted();
       if (this.destroyed) throw new Error("Browser host destroyed");
+      tab.freshIdentity = freshIdentity;
     } catch (error) {
       const partial = [...this.turnTabs.values()].find(candidate =>
         candidate.traceId === traceId && candidate.helperPid === helperPid,
@@ -1232,6 +1379,10 @@ class TurnTabManager {
       }
       throw error;
     } finally {
+      if (freshClaim && (!tab || tab.view !== freshClaim.surface.view
+        || !this.turnTabs.has(tab.id))) {
+        freshClaim.surface.dispose();
+      }
       this.pendingAllocations.delete(traceId);
       if (!tab || tab.status !== "running" || !this.turnTabs.has(tab.id)) {
         this._notifyTabReleased(reservation);
@@ -1335,6 +1486,10 @@ class TurnTabManager {
       this.host.publishState?.(this.host.snapshot());
       this.host.writeDescriptor();
       this._notifyTabReleased(tab);
+      if (!cancelledByUser && tab.freshIdentity) {
+        void this.prewarmFreshSurface(tab.freshIdentity).catch(() => {});
+        tab.freshIdentity = null;
+      }
       return { cancelledByUser };
     }
     this.clearWarmThrottleTimer(tab);
@@ -1346,6 +1501,9 @@ class TurnTabManager {
     }
     if (hideAfterTurn && !this.host.activeTraceId) this.host.hide();
     this.host.logger.info("browser.tab_released", { tabId: tab.id, traceId, status: tab.status });
+    if (status === "completed" && !cancelledByUser && tab.freshIdentity) {
+      void this.prewarmFreshSurface(tab.freshIdentity).catch(() => {});
+    }
     return { cancelledByUser, ...(authenticationRequired ? { authenticationRequired: true } : {}) };
   }
 
