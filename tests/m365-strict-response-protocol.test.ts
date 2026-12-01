@@ -988,4 +988,48 @@ describe("real-world commentary and split-envelope cases", () => {
       expect(longRes.code).toBe("MIXED_TOOL_AND_TEXT_CONTENT");
     }
   });
+
+  test("chấp nhận <webResponse> bọc trong fence với nhãn ngôn ngữ bất kỳ như ```xml hoặc ````plaintext (rp_af11c181)", () => {
+    const xmlWrapped = [
+      "```xml",
+      "<webResponse>",
+      "OK",
+      "</webResponse>",
+      "```",
+    ].join("\n");
+    const xmlResult = parseStrictWebResponse(xmlWrapped);
+    expect(xmlResult.kind).toBe("final_answer");
+    if (xmlResult.kind === "final_answer") {
+      expect(xmlResult.content).toBe("OK");
+    }
+
+    for (const tag of ["XML", "plaintext", "c++", "md"]) {
+      const toolWrapped = [
+        `\`\`\`\`${tag}`,
+        "<webResponse>",
+        '<tool_call>{"name":"exec_command","arguments":{"cmd":"git status"}}</tool_call>',
+        "</webResponse>",
+        "````",
+      ].join("\n");
+      const toolResult = parseStrictWebResponse(toolWrapped);
+      expect(toolResult.kind).toBe("tool_calls");
+      if (toolResult.kind === "tool_calls") {
+        expect(toolResult.calls.length).toBe(1);
+        expect(toolResult.calls[0].name).toBe("exec_command");
+      }
+    }
+
+    const extraProseOnFenceLine = [
+      "```xml lời dẫn không hợp lệ",
+      "<webResponse>",
+      "OK",
+      "</webResponse>",
+      "```",
+    ].join("\n");
+    const rejected = parseStrictWebResponse(extraProseOnFenceLine);
+    expect(rejected.kind).toBe("protocol_error");
+    if (rejected.kind === "protocol_error") {
+      expect(rejected.code).toBe("MISSING_RESPONSE_ENVELOPE");
+    }
+  });
 });

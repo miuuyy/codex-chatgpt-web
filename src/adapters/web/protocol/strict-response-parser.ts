@@ -156,8 +156,9 @@ function unwrapTransportFence(rawResponse: string): string {
     trimmed = trailingFenceMatch[1].trim();
   }
 
-  // 3. Tự động làm sạch leading backticks còn sót lại ở đầu trước <webResponse>
-  const leadingFenceMatch = trimmed.match(/^`{1,4}(?:markdown)?[ \t\r\n]+(<webResponse>[\s\S]*)$/);
+  // 3. Tự động làm sạch leading backticks (kèm nhãn ngôn ngữ bất kỳ như xml, markdown, plaintext...)
+  // còn sót lại ở đầu trước <webResponse>; yêu cầu xuống dòng sau nhãn ngôn ngữ để không ăn nhầm lời dẫn.
+  const leadingFenceMatch = trimmed.match(/^`{1,4}(?:[\w+-]*[ \t]*\r?\n|[ \t]+)(<webResponse>[\s\S]*)$/);
   if (leadingFenceMatch) {
     trimmed = leadingFenceMatch[1].trim();
   }
