@@ -309,6 +309,63 @@ function plainMessageText(message: CodexMessage): string | undefined {
   return message.content.map(part => part.type === "text" ? part.text : "").join("\n");
 }
 
+/** Mirrors codex-rs COMPACT_USER_MESSAGE_MAX_TOKENS (20k tokens, ~4 chars/token). */
+export const CHATGPT_RETAINED_USER_CHAR_BUDGET = 80_000;
+
+function messageCharCount(message: CodexMessage): number {
+  if (typeof message.content === "string") return message.content.length;
+  return message.content.reduce((total, part) => total + (part.type === "text" ? part.text.length : 0), 0);
+}
+
+function isContextualUserWrapper(message: CodexMessage): boolean {
+  const text = plainMessageText(message)?.trimStart() ?? "";
+  return text.startsWith("# AGENTS.md") || text.startsWith("<environment_context") || text.startsWith("<user_instructions")
+    || text.startsWith("<codex_");
+}
+
+/**
+ * Codex's native v2 compaction keeps every real user message before the compaction item, so the
+ * replacement history grows without bound even though the summary already covers it. Keep the
+ * newest pre-summary user messages within the same 20k-token budget native v1 uses and drop older
+ * ones whole, replacing them with one notice. Developer/system/skill/contextual messages, the
+ * summary and everything after it are untouched. A budget of 0 disables the trim.
+ */
+export function withoutStaleRetainedUserMessages(
+  messages: readonly CodexMessage[],
+  budgetChars: number = CHATGPT_RETAINED_USER_CHAR_BUDGET,
+): CodexMessage[] {
+  if (!(budgetChars > 0)) return [...messages];
+  const summaryIndex = messages.findLastIndex(message =>
+    message.role === "user" && isReadableCompactionSummaryText(plainMessageText(message)));
+  if (summaryIndex <= 0) return [...messages];
+  let remaining = budgetChars;
+  let kept = 0;
+  const drop = new Set<number>();
+  for (let i = summaryIndex - 1; i >= 0; i -= 1) {
+    const message = messages[i]!;
+    if (message.role !== "user" || message.origin === "codex_skill" || isContextualUserWrapper(message)) continue;
+    const size = messageCharCount(message);
+    if (kept === 0 || size <= remaining) {
+      kept += 1;
+      remaining -= size;
+    } else {
+      drop.add(i);
+      remaining = 0;
+    }
+  }
+  if (!drop.size) return [...messages];
+  const first = Math.min(...drop);
+  const out: CodexMessage[] = [];
+  messages.forEach((message, index) => {
+    if (index === first) out.push({
+      role: "user",
+      content: `<codex_transport_resume>${drop.size} older user messages are omitted here; the checkpoint summary below covers them.</codex_transport_resume>`,
+    } as CodexMessage);
+    if (!drop.has(index)) out.push(message);
+  });
+  return out;
+}
+
 function startsWithControlBlock(message: CodexMessage, tag: string): boolean {
   return message.role === "developer" && plainMessageText(message)?.trimStart().startsWith(tag) === true;
 }
@@ -843,6 +900,11 @@ export function compileChatGptWebPrompt(
   let sourceMessages = withoutSupersededModelSwitchContracts(restoreCompactionTaskMessages(
     parsed, extractChatGptTurnIdentity(parsed), chatGptTurnUserRevisionHistory(parsed),
   ));
+  if (!parsed._compactionRequest) {
+    const envBudget = Number(process.env.CHATGPT_WEB_RETAINED_USER_CHARS);
+    sourceMessages = withoutStaleRetainedUserMessages(
+      sourceMessages, Number.isFinite(envBudget) && process.env.CHATGPT_WEB_RETAINED_USER_CHARS ? envBudget : undefined);
+  }
   const initialMessageCount = sourceMessages.length;
   let compiled = build(sourceMessages);
   if (!parsed._compactionRequest) return compiled;
