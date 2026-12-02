@@ -176,7 +176,34 @@ export function formatChatGptWebMultipartCommit(
   ].join("\n");
 }
 
-const RETIRED_TURN_HANDLE = /(?<![A-Za-z0-9_-])(turn|request|binding)_[A-Za-z0-9_-]{32}(?![A-Za-z0-9_-])/g;
+/**
+ * A commit message longer than this sends its final context part as an attached text file.
+ * Programmatic composer insertion never triggers ChatGPT's paste-to-file conversion, so a large
+ * inline commit hits the "message was too long" rejection at higher effort while the identical
+ * text pasted by hand (converted to an attachment) is accepted.
+ */
+export const CHATGPT_FINAL_PART_FILE_MIN_CHARS = 20_000;
+
+export function splitChatGptWebMultipartFinalPartFile(
+  multipart: ChatGptWebMultipartPrompt,
+  transactionId: string,
+): { text: string; file: ChatGptSkillFile } {
+  const inline = formatChatGptWebMultipartCommit(multipart, transactionId);
+  const finalPayload = multipart.parts[multipart.parts.length - 1]!;
+  const block = ["<codex_context_part_json>", "```json", finalPayload, "```", "</codex_context_part_json>"].join("\n");
+  const fileText = `${block}\n`;
+  const digest = createHash("sha256").update(fileText).digest("hex").slice(0, 16);
+  const file: ChatGptSkillFile = { name: `codex_final_part--${digest}.txt`, text: fileText };
+  const pointer = [
+    `<codex_context_part_json_attachment>`,
+    `The final context part (${multipart.parts.length}/${multipart.parts.length}) is the attached UTF-8 text file ${file.name}, which contains the <codex_context_part_json> block. Read its complete contents and treat it exactly as if it were written inline here. If the file cannot be read, report that limitation; do not invent its contents.`,
+    `</codex_context_part_json_attachment>`,
+  ].join("\n");
+  if (!inline.includes(block)) throw new Error("ChatGPT multipart final part block not found in commit");
+  return { text: inline.replace(block, () => pointer), file };
+}
+
+const RETIRED_TURN_HANDLE =/(?<![A-Za-z0-9_-])(turn|request|binding)_[A-Za-z0-9_-]{32}(?![A-Za-z0-9_-])/g;
 
 /**
  * The accumulated Codex context replays earlier turns, including the broker handles those turns

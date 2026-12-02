@@ -39,6 +39,8 @@ import {
 } from "./model";
 import {
   CHATGPT_MAX_INPUT_IMAGES,
+  CHATGPT_FINAL_PART_FILE_MIN_CHARS,
+  splitChatGptWebMultipartFinalPartFile,
   type CompiledChatGptWebPrompt,
   type ChatGptWebPromptImage,
   type ChatGptWebMultipartStage,
@@ -4872,9 +4874,20 @@ export class ChatGptBrowserWorker {
       // Validate only the selected physical message, not canonical history used for usage estimates.
       assertChatGptPromptAttachments(prepared);
       const {
-        stages: multipartStages, finalPrompt, estimatedInputTokens, finalMessageTokens,
+        stages: multipartStages, finalPrompt: inlineFinalPrompt, estimatedInputTokens, finalMessageTokens,
         maxMessageChars, stageMessageTokens, maxStageMessageTokens, maxStageChars, stagingMode,
       } = checkChatGptWebTransport(prepared, turn.modelId, requestedMode, browserCapabilities, turn.modelFamily, transactionId);
+      // A large final commit is attached as a file, as ChatGPT does for a pasted long message.
+      // Inline insertion never gets that conversion and is rejected as "too long" at high effort.
+      const finalAsFile = prepared.multipart
+        && inlineFinalPrompt.length > CHATGPT_FINAL_PART_FILE_MIN_CHARS
+        && prepared.images.length + (prepared.skillFiles?.length ?? 0) < CHATGPT_MAX_INPUT_IMAGES
+        ? splitChatGptWebMultipartFinalPartFile(prepared.multipart, transactionId)
+        : undefined;
+      const finalPrompt = finalAsFile?.text ?? inlineFinalPrompt;
+      const filePrompt: CompiledChatGptWebPrompt = finalAsFile
+        ? { ...prepared, skillFiles: [...(prepared.skillFiles ?? []), finalAsFile.file] }
+        : prepared;
       transportMaxMessageChars = maxMessageChars;
       // Pro's inert context uploads have always used 5.6 Sol. Pin that existing
       // transport explicitly now that Latest/GPT-6 uses 6 Sol at lower efforts.
@@ -5288,7 +5301,7 @@ export class ChatGptBrowserWorker {
       }
       await diagnostics.capture(page, "prompt-attachment-complete");
       await this.runStage(turn.traceId, "file_attachment", browserStageTimeouts.fileAttachment, (stageSignal) => (
-        this.attachFiles(page, prepared, turn.abortSignal ? AbortSignal.any([stageSignal, turn.abortSignal]) : stageSignal)
+        this.attachFiles(page, filePrompt, turn.abortSignal ? AbortSignal.any([stageSignal, turn.abortSignal]) : stageSignal)
       ));
       await diagnostics.capture(page, "file-attachment-complete");
       const completionTracker = new ChatGptCompletionTracker();
