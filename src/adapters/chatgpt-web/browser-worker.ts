@@ -408,7 +408,6 @@ export class ChatGptSubmissionRejectionObserver {
   private readonly streams = new Map<Request, Response>();
   private checks: Array<Promise<ChatGptWebAdapterError | undefined>> = [];
   private alertBaseline?: JSHandle<{ hasNewSizeError(): boolean }>;
-  private sawOwnedRequest = false;
   private alertFailure?: ChatGptWebAdapterError;
   private sizeRejected = false;
 
@@ -419,7 +418,6 @@ export class ChatGptSubmissionRejectionObserver {
       || request.url() !== "https://chatgpt.com/backend-api/f/conversation"
       || request.frame() !== this.page.mainFrame()) return;
     this.requests.add(request);
-    this.sawOwnedRequest = true;
   };
 
   private readonly onResponse = (response: Response): void => {
@@ -527,7 +525,10 @@ export class ChatGptSubmissionRejectionObserver {
   async failure(): Promise<ChatGptWebAdapterError | undefined> {
     const networkFailure = (await Promise.all(this.checks)).find(error => error !== undefined);
     if (networkFailure) return networkFailure;
-    if (!this.alertFailure && this.alertBaseline && this.sawOwnedRequest) {
+    // ChatGPT validates length client-side too: an over-long composer shows this alert and sends
+    // no request at all. The baseline was captured before Send and matches only the exact size
+    // alert text, so a new matching alert is attributable even without an owned POST.
+    if (!this.alertFailure && this.alertBaseline) {
       const generation = this.generation;
       const rejected = await withChatGptBrowserObservationTimeout(
         this.alertBaseline.evaluate(baseline => baseline.hasNewSizeError()),
@@ -557,7 +558,6 @@ export class ChatGptSubmissionRejectionObserver {
     this.streams.clear();
     void this.alertBaseline?.dispose().catch(() => {});
     this.alertBaseline = undefined;
-    this.sawOwnedRequest = false;
     this.alertFailure = undefined;
   }
 }
