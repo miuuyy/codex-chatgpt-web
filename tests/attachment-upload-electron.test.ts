@@ -49,7 +49,7 @@ for (const event of ["file.processing.completed", "file.processing.error", "file
         }) as typeof session.send;
         return session;
       };
-      const observer = await observeChatGptAttachmentUploads(page, ["wanted.png"]);
+      const observer = await observeChatGptAttachmentUploads(page, [{ name: "wanted.png", mimeType: "image/png" }]);
       try {
         await page.evaluate(async () => {
           await fetch("/backend-api/files/process_upload_stream", { method: "POST", body: JSON.stringify({ file_name: "wanted.png", file_id: "owned" }) });
