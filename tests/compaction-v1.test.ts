@@ -58,6 +58,18 @@ test("v1 compaction keeps only the newest ten structured images without copying 
   expect(retained.at(-1)?.content.at(-1)).toMatchObject({ detail: "high" });
 });
 
+test("v1 compaction truncation never splits a surrogate pair at the retained-text budget edge", () => {
+  const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  const message = (text: string) => ({ type: "message", role: "user", content: [{ type: "input_text", text }] });
+  for (const older of ["😀", "older 😀 tail 😀", "a😀"]) {
+    // The newest message leaves exactly one UTF-16 unit of the 80k retained-text budget.
+    const output = buildCompactV1Output([message(older), message("x".repeat(79_999))], "checkpoint");
+    const texts = output.flatMap(item => (item.content as Array<{ text?: string }>).map(block => block.text ?? ""));
+    for (const text of texts) expect(loneSurrogate.test(text)).toBe(false);
+    expect(texts.slice(0, -1).join("").length).toBeLessThanOrEqual(80_000);
+  }
+});
+
 test("v1 compaction drops persisted one-pixel image sentinels", () => {
   const placeholder = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
   const output = buildCompactV1Output(extractCompactUserMessages([{
