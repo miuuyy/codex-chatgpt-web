@@ -211,7 +211,12 @@ export function buildCompactV1Output(
         remaining -= text.length;
         retainedReversed.push({ ...block, type: "input_text", text });
       } else {
-        retainedReversed.push({ ...block, type: "input_text", text: text.slice(text.length - remaining) });
+        // Keep whole code points: a lone low surrogate makes the compact output unparseable JSON
+        // for strict UTF-8 consumers such as Codex.
+        let start = text.length - remaining;
+        const code = text.charCodeAt(start);
+        if (code >= 0xDC00 && code <= 0xDFFF) start += 1;
+        if (start < text.length) retainedReversed.push({ ...block, type: "input_text", text: text.slice(start) });
         remaining = 0;
       }
     }
