@@ -2,6 +2,7 @@ import {
   type ChatGptEffortActivation,
   chatGptModelOption,
   chatGptLockedEffortPanel,
+  expandChatGptOlderModelRows,
   openChatGptModelRows,
   parseChatGptEffortSliderState,
   parseChatGptModelAnnouncement,
@@ -33,11 +34,24 @@ export async function selectChatGptModelFamily(
   effort?: ChatGptWebAdapterEffort,
 ): Promise<EffortMenu> {
   try {
-    const option = await familyOption(menu, family, effort);
+    let option = await familyOption(menu, family, effort);
     if (await option.count() > 1) throw familyError(family);
     if (await option.count() === 1 && await option.getAttribute("aria-checked") === "true") return menu;
     await openChatGptModelRows(menu.menu);
-    await option.waitFor({ state: "visible", timeout: 5_000 });
+    try {
+      await option.waitFor({ state: "visible", timeout: 1_500 });
+    } catch (hidden) {
+      // #1035: a collapsed "Older models" group keeps the row hidden. Expand it only after
+      // the advanced list has had time to appear; the group may mount its rows on expansion.
+      if (!(hidden instanceof Error) || hidden.name !== "TimeoutError") throw hidden;
+      if (await expandChatGptOlderModelRows(menu.menu)) {
+        option = await familyOption(menu, family, effort);
+        if (await option.count() > 1) throw familyError(family);
+        await option.waitFor({ state: "visible", timeout: 5_000 });
+      } else {
+        await option.waitFor({ state: "visible", timeout: 3_500 });
+      }
+    }
     // The Radix picker can place a popover over the row while leaving it
     // keyboard-accessible. Use the menu item's native Enter activation.
     if (await option.getAttribute("data-radix-collection-item") !== null) {

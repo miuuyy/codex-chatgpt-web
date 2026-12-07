@@ -215,6 +215,81 @@ test.skipIf(!process.env.CHATGPT_DOM_TEST_BROWSER)("November 23 three-family pic
   } finally { await browser.close(); }
 }, 60_000);
 
+// #1035, live English Chat capture 2026-12-07: rows read "GPT-6.2", "GPT-6" and "GPT-5.6"
+// (title + retirement subtitle); selecting them announces "6.2 …", "6 …" and "5.6 …".
+const dec07Rows = (radix = "") => `
+      <div role="menuitemradio" aria-checked="true" data-model-selected="true" data-key="Latest"${radix}><div data-menu-row-content><span>Latest</span></div></div>
+      <div role="menuitemradio" aria-checked="false" data-key="Latest"${radix}><div data-menu-row-content><span>GPT-6.2</span></div></div>
+      <div role="menuitemradio" aria-checked="false" data-key="6"${radix}><div data-menu-row-content><span>GPT-6</span></div></div>
+      <div role="menuitemradio" aria-checked="false" data-key="5.6"${radix}><div data-menu-row-content><div><span>GPT-5.6</span><span>Leaving on December 23</span></div></div></div>`;
+const keyedSelection = (html: string) => html.replace("selected=row.textContent.trim();", "selected=row.dataset.key||row.textContent.trim();");
+const nov23AdvancedRows = /(<div id="advanced"[^>]*>)[\s\S]*?(\n    <\/div>\n  <\/div><\/div><script>)/;
+
+test.skipIf(!process.env.CHATGPT_DOM_TEST_BROWSER)("December 7 picker selects GPT-5.6, GPT-6.2 and GPT-6 rows without Sol in their titles (#1035)", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHATGPT_DOM_TEST_BROWSER, headless: true });
+  try {
+    const caps = { localToolsEnabled: false, solAvailable: true, extraHighAvailable: true, proAvailable: true };
+    const worker = Object.create(ChatGptBrowserWorker.prototype) as any;
+    const page = await browser.newPage();
+    const html = keyedSelection(nov23Picker(false).replace(nov23AdvancedRows, (_, open, close) => open + dec07Rows() + close))
+      .replace("for(const row of advanced.children)", "for(const row of advanced.querySelectorAll('[role=menuitemradio]'))")
+      .replace("for(const other of advanced.children)", "for(const other of advanced.querySelectorAll('[role=menuitemradio]'))");
+    expect(html).toContain("<span>GPT-5.6</span><span>Leaving on December 23</span>");
+    for (const [family, expectedLabel] of [["5.6", "5.6 High"], ["6.2", "6.2 High"], ["6", "6 High"]] as const) {
+      await page.goto("about:blank");
+      await page.setContent(html);
+      const mode = await worker.selectModelAndEffort(page, CHATGPT_WEB_MODEL_ID, "high", caps, undefined, true, family);
+      expect(mode.selection.label).toBe(expectedLabel);
+      await worker.assertSelectedEffort(page, mode);
+      expect(await page.locator("#prompt-textarea").innerText()).toBe("Draft");
+    }
+    // A plain GPT-5.6 row never wins over an explicit GPT-5.6 Sol row.
+    await page.setContent('<div role="menu"><div role="menuitemradio">GPT-5.6</div><div role="menuitemradio">GPT-5.6 Sol</div></div>');
+    const option = await chatGptModelOption(page.getByRole("menu"), { version: "5.6", name: "sol" });
+    expect(await option.count()).toBe(1);
+    expect(await option.innerText()).toBe("GPT-5.6 Sol");
+  } finally { await browser.close(); }
+}, 60_000);
+
+test.skipIf(!process.env.CHATGPT_DOM_TEST_BROWSER)("GPT-5.6 Sol is selected from a collapsed Older models group (#1035)", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHATGPT_DOM_TEST_BROWSER, headless: true });
+  try {
+    const caps = { localToolsEnabled: false, solAvailable: true, extraHighAvailable: true, proAvailable: true };
+    const worker = Object.create(ChatGptBrowserWorker.prototype) as any;
+    const page = await browser.newPage();
+    // Reported shape: top-level families, then a role=menuitem "Older models" with
+    // aria-expanded=false; its rows stay attached but hidden and collapse on every reopen.
+    const older = `
+      <div role="menuitemradio" aria-checked="true" data-model-selected="true" data-key="Latest"><div data-menu-row-content><span>Latest</span></div></div>
+      <div role="menuitemradio" aria-checked="false" data-key="Latest"><div data-menu-row-content><span>GPT-6.2 Sol</span></div></div>
+      <div role="menuitem" id="older" aria-expanded="false" data-radix-collection-item tabindex="-1"><div data-menu-row-content><span>Older models</span></div></div>
+      <div id="older-rows" hidden>
+        <div role="menuitemradio" aria-checked="false" data-key="6"><div data-menu-row-content><span>GPT-6 Sol</span></div></div>
+        <div role="menuitemradio" aria-checked="false" data-key="5.6"><div data-menu-row-content><div><span>GPT-5.6 Sol</span><span>Leaving on December 23</span></div></div></div>
+        <div role="menuitemradio" aria-checked="false" data-key="other"><div data-menu-row-content><div><span>GPT-5.6</span><span>Leaving on December 23</span></div></div></div>
+        <div role="menuitemradio" aria-checked="false" data-key="other"><div data-menu-row-content><div><span>GPT-5.6 Terra</span><span>Leaving on December 23</span></div></div></div>
+      </div>`;
+    const html = keyedSelection(nov23Picker(false).replace(nov23AdvancedRows, (_, open, close) => open + older + close))
+      .replace("for(const row of advanced.children)", "for(const row of advanced.querySelectorAll('[role=menuitemradio]'))")
+      .replace("for(const other of advanced.children)", "for(const other of advanced.querySelectorAll('[role=menuitemradio]'))")
+      .replace("view(false);render();};", "view(false);render();collapse();};")
+      .replace("render();view(false);\n  })();", `const toggle=document.querySelector('#older'), rows=document.querySelector('#older-rows');
+    function collapse(){rows.hidden=true;toggle.setAttribute('aria-expanded','false');}
+    toggle.addEventListener('keydown',event=>{if(event.key==='Enter'){rows.hidden=false;toggle.setAttribute('aria-expanded','true');}});
+    render();view(false);
+  })();`);
+    expect(html).toContain("collapse();};");
+    for (const [family, expectedLabel] of [["5.6", "5.6 High"], ["6.2", "6.2 High"]] as const) {
+      await page.goto("about:blank");
+      await page.setContent(html);
+      const mode = await worker.selectModelAndEffort(page, CHATGPT_WEB_MODEL_ID, "high", caps, undefined, true, family);
+      expect(mode.selection.label).toBe(expectedLabel);
+      await worker.assertSelectedEffort(page, mode);
+      expect(await page.locator("#prompt-textarea").innerText()).toBe("Draft");
+    }
+  } finally { await browser.close(); }
+}, 60_000);
+
 test.skipIf(!process.env.CHATGPT_DOM_TEST_BROWSER)("the Japanese picker selects GPT-5.6 when a popover intercepts pointer input", async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHATGPT_DOM_TEST_BROWSER, headless: true });
   try {
