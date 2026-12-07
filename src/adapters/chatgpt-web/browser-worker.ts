@@ -489,6 +489,12 @@ export class ChatGptSubmissionRejectionObserver {
     );
   }
 
+  /** #1037: the stream projection read a size rejection from a stream ChatGPT then cancelled. */
+  observeStreamSizeRejection(): void {
+    if (!this.page || !this.sawOwnedRequest) return;
+    this.observeRejection(Promise.resolve(true));
+  }
+
   /** Capture before Send. Product alerts can replace every turn, outside the bound response. */
   async captureAlertBaseline(): Promise<void> {
     if (!this.page) throw new Error("Cannot capture submission alerts before observing its page");
@@ -4805,7 +4811,7 @@ export class ChatGptBrowserWorker {
     const submissionRejection = new ChatGptSubmissionRejectionObserver(error => rejectionAbort.abort(error));
     const streamDiagnostics = new ChatGptStreamDiagnostics(state => {
       console.info(`[chatgpt-web] stream_lifecycle ${JSON.stringify({ traceId: turn.traceId, ...state })}`);
-    });
+    }, () => submissionRejection.observeStreamSizeRejection());
     let lastGenerationProgress = 0;
     const generation = {
       active: () => submissionRejection.hasActiveResponse(),

@@ -69,3 +69,24 @@ test.skipIf(!process.env.CHATGPT_DOM_TEST_BROWSER)("size alerts require a curren
     expect(await observer.failure()).toBeUndefined();
   } finally { observer.dispose(); await browser.close(); }
 }, 20_000);
+
+test.skipIf(!process.env.CHATGPT_DOM_TEST_BROWSER)("a size rejection read from a cancelled stream needs a current owned Send (#1037)", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHATGPT_DOM_TEST_BROWSER, headless: true });
+  const failures: unknown[] = [];
+  const observer = new ChatGptSubmissionRejectionObserver(error => failures.push(error));
+  try {
+    const page = await browser.newPage();
+    await page.route("**/*", route => route.fulfill({ contentType: "text/html", body: "<main></main>" }));
+    await page.goto("https://chatgpt.com/c/fixture");
+    observer.observeStreamSizeRejection();
+    observer.begin(page);
+    observer.observeStreamSizeRejection();
+    expect(await observer.failure()).toBeUndefined();
+    await page.evaluate(async () => { await fetch("/backend-api/f/conversation", { method: "POST" }); });
+    observer.observeStreamSizeRejection();
+    expect(await observer.failure()).toMatchObject({ status: 400, code: "context_length_exceeded", retryable: false });
+    expect(failures).toHaveLength(1);
+    observer.begin(page);
+    expect(await observer.failure()).toBeUndefined();
+  } finally { observer.dispose(); await browser.close(); }
+}, 20_000);
