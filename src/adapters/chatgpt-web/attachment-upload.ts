@@ -4,19 +4,42 @@ import { chatGptAttachmentNamePattern } from "../../chatgpt-ui/composer";
 import { ChatGptWebAdapterError } from "./adapter-error";
 
 /** Observe only processing requests for files attached by this turn, on its owned frame. */
-export async function observeChatGptAttachmentUploads(page: Page, names: string[]) {
+export async function observeChatGptAttachmentUploads(page: Page, files: { name: string; mimeType: string }[]) {
   const session = await page.context().newCDPSession(page);
   const origin = new URL(page.url()).origin;
   const { frameTree } = await session.send("Page.getFrameTree").catch(async error => {
     await session.detach().catch(() => {});
     throw error;
   });
-  const expected = names.map(name => ({ name, pattern: chatGptAttachmentNamePattern(name) }));
-  const matchExpectedName = (candidate: unknown): string | undefined =>
-    typeof candidate === "string" ? expected.find(entry => entry.pattern.test(candidate))?.name : undefined;
-  const completed = new Set<string>();
+  const extensionOf = (name: string) => {
+    const dot = name.lastIndexOf(".");
+    return dot > 0 ? name.slice(dot).toLowerCase() : "";
+  };
+  const expected = files.map((file, id) => ({
+    id,
+    name: file.name,
+    extension: extensionOf(file.name),
+    pattern: chatGptAttachmentNamePattern(file.name, file.mimeType),
+  }));
+  const isExpectedName = (candidate: unknown) =>
+    typeof candidate === "string" && expected.some(entry => entry.pattern.test(candidate));
+  const assigned = new Set<number>();
+  const assignExpectedId = (candidate: unknown): number | undefined => {
+    if (typeof candidate !== "string") return undefined;
+    const candidateExtension = extensionOf(candidate);
+    let best: { id: number; priority: number } | undefined;
+    for (const entry of expected) {
+      if (assigned.has(entry.id) || !entry.pattern.test(candidate)) continue;
+      const priority = candidate === entry.name ? 0 : candidateExtension === entry.extension ? 1 : 2;
+      if (!best || priority < best.priority) best = { id: entry.id, priority };
+    }
+    if (!best) return undefined;
+    assigned.add(best.id);
+    return best.id;
+  };
+  const completed = new Set<number>();
   const creations = new Set<string>();
-  const streams = new Map<string, { name: string; fileId?: string; decoder: StringDecoder; pending: string; buffered?: string[]; activation?: Promise<void> }>();
+  const streams = new Map<string, { expectedId: number; fileId?: string; decoder: StringDecoder; pending: string; buffered?: string[]; activation?: Promise<void> }>();
   let failure: Error | undefined;
   let disposed = false;
   let resolve!: () => void;
@@ -38,7 +61,7 @@ export async function observeChatGptAttachmentUploads(page: Page, names: string[
   };
   const consume = (id: string, data: string, final = false) => {
     const stream = streams.get(id);
-    if (!stream || disposed || completed.has(stream.name)) return;
+    if (!stream || disposed || completed.has(stream.expectedId)) return;
     stream.pending += data;
     const lines = stream.pending.split(/\r?\n/);
     stream.pending = final ? "" : lines.pop()!;
@@ -53,8 +76,8 @@ export async function observeChatGptAttachmentUploads(page: Page, names: string[
       if (stream.fileId && event.file_id && event.file_id !== stream.fileId) continue;
       if (/\.(error|failed|cancelled|unknown)$/.test(name)) return fail(`processing event ${name}`);
       if (name === "file.processing.completed") {
-        completed.add(stream.name);
-        if (expected.every(entry => completed.has(entry.name))) resolve();
+        completed.add(stream.expectedId);
+        if (expected.every(entry => completed.has(entry.id))) resolve();
         return;
       }
     }
@@ -69,10 +92,13 @@ export async function observeChatGptAttachmentUploads(page: Page, names: string[
       || /^\/backend-api\/files\/upload_reservations\/[^/]+\/claim_and_finish$/.test(url.pathname))) return;
     let body;
     try { body = JSON.parse(event.request.postData ?? ""); } catch { return; }
-    const matchedName = matchExpectedName(body?.file_name);
-    if (!matchedName) return;
-    if (creation) { creations.add(event.requestId); return; }
-    streams.set(event.requestId, { name: matchedName, fileId: body.file_id, decoder: new StringDecoder("utf8"), pending: "", buffered: [] });
+    if (creation) {
+      if (isExpectedName(body?.file_name)) creations.add(event.requestId);
+      return;
+    }
+    const expectedId = assignExpectedId(body?.file_name);
+    if (expectedId === undefined) return;
+    streams.set(event.requestId, { expectedId, fileId: body.file_id, decoder: new StringDecoder("utf8"), pending: "", buffered: [] });
   };
   const onResponse = (event: any) => {
     if (creations.has(event.requestId)) {
@@ -110,21 +136,21 @@ export async function observeChatGptAttachmentUploads(page: Page, names: string[
   const onFinished = (event: any) => {
     creations.delete(event.requestId);
     const stream = streams.get(event.requestId);
-    if (!stream || disposed || completed.has(stream.name)) return;
+    if (!stream || disposed || completed.has(stream.expectedId)) return;
     // Handles a short response which finished before streamResourceContent was enabled.
     void (stream.activation ?? Promise.resolve()).then(async () => {
-      if (disposed || completed.has(stream.name)) return;
+      if (disposed || completed.has(stream.expectedId)) return;
       const body = await session.send("Network.getResponseBody", { requestId: event.requestId });
       stream.pending = "";
       consume(event.requestId, body.base64Encoded ? Buffer.from(body.body, "base64").toString("utf8") : body.body, true);
-      if (!completed.has(stream.name)) fail("upload processing ended without a completion event");
-    }).catch(() => { if (!completed.has(stream.name)) fail("upload processing ended without confirmation"); });
+      if (!completed.has(stream.expectedId)) fail("upload processing ended without a completion event");
+    }).catch(() => { if (!completed.has(stream.expectedId)) fail("upload processing ended without confirmation"); });
   };
   const onFailed = (event: any) => {
     if (creations.delete(event.requestId)) fail("file creation connection failed");
     const stream = streams.get(event.requestId);
     if (stream) void (stream.activation ?? Promise.resolve()).then(() => {
-      if (!completed.has(stream.name)) fail("upload processing connection failed");
+      if (!completed.has(stream.expectedId)) fail("upload processing connection failed");
     });
   };
   const listeners: Record<string, (event: any) => void> = { "Network.requestWillBeSent": onRequest, "Network.responseReceived": onResponse,
