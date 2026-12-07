@@ -20,7 +20,15 @@ test("the public launcher command uses the Electron bootstrap", () => {
 
 test("the full verification gate audits launcher dependencies", () => {
   const verify = fs.readFileSync(path.join(repositoryRoot, "scripts", "verify.ts"), "utf8");
-  assert.equal(manifest.scripts.audit, "bun audit");
+  assert.equal(manifest.scripts.audit, "bun run scripts/audit.cjs");
+  // The wrapper may only skip individually listed build-tool advisories. It must not lower
+  // the severity threshold or exclude whole dependency groups.
+  const audit = fs.readFileSync(path.join(repositoryRoot, "launcher", "scripts", "audit.cjs"), "utf8");
+  assert.match(audit, /spawnSync\(process\.execPath, \["audit", \.\.\.BUILD_TOOL_ONLY\.map\(id => `--ignore=\$\{id\}`\)\]/);
+  assert.doesNotMatch(audit, /--audit-level|--prod|--production|--omit/);
+  const ignored = audit.match(/const BUILD_TOOL_ONLY = \[([\s\S]*?)\];/)[1]
+    .replace(/\/\/.*$/gm, "").match(/"[^"]*"/g).map(id => JSON.parse(id));
+  assert.ok(ignored.length > 0 && ignored.every(id => /^GHSA(-[23456789cfghjmpqrvwx]{4}){3}$/.test(id)));
   assert.equal(repositoryManifest.scripts["launcher:audit"], "bun run --cwd launcher audit");
   assert.match(verify, /await run\(\["run", "launcher:audit"\]\);/);
 });
