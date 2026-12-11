@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const { randomBytes } = require("node:crypto");
 const { spawn } = require("node:child_process");
+const { StringDecoder } = require("node:string_decoder");
 const { writePrivateFileAtomic } = require("./atomic-file.cjs");
 const {
   connectorNameForDevSetup,
@@ -30,12 +31,13 @@ const PASSKEY_LOGIN_TIMEOUT_MS = 10 * 60_000;
 const MAX_PASSKEY_STATE_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_PASSKEY_MARKER_FILE_BYTES = 64 * 1024;
 function collect(stream, chunks, onLine, onError) {
+  const decoder = new StringDecoder("utf8");
   let buffered = "";
   let bytes = 0;
   stream.on("data", (chunk) => {
     bytes += chunk.length;
     if (bytes <= MAX_CAPTURE_BYTES) chunks.push(chunk);
-    buffered += chunk.toString("utf8");
+    buffered += decoder.write(chunk);
     for (;;) {
       const newline = buffered.indexOf("\n");
       if (newline < 0) break;
@@ -49,7 +51,7 @@ function collect(stream, chunks, onLine, onError) {
     }
   });
   stream.on("end", () => {
-    const line = buffered.trim();
+    const line = (buffered + decoder.end()).trim();
     if (line) onLine(line);
   });
   stream.on("error", (error) => onError?.(error));
