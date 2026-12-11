@@ -3,6 +3,7 @@ const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
+const { StringDecoder } = require("node:string_decoder");
 const { writePrivateFileAtomic } = require("./atomic-file.cjs");
 const { redactText } = require("./logging.cjs");
 const {
@@ -31,9 +32,10 @@ const CURRENT_BOOT_STARTED_AT_MS = Date.now() - (os.uptime() * 1_000);
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
 function collectLines(stream, onLine, onError) {
+  const decoder = new StringDecoder("utf8");
   let buffered = "";
   stream.on("data", (chunk) => {
-    buffered += chunk.toString("utf8");
+    buffered += decoder.write(chunk);
     for (;;) {
       const newline = buffered.indexOf("\n");
       if (newline < 0) break;
@@ -47,7 +49,7 @@ function collectLines(stream, onLine, onError) {
     }
   });
   stream.on("end", () => {
-    const line = buffered.trim();
+    const line = (buffered + decoder.end()).trim();
     if (line) onLine(line);
   });
   stream.on("error", (error) => onError?.(error));

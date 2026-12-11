@@ -1572,3 +1572,28 @@ test("explicit removal cancels pending recovery even when the route is already i
   assert.equal(result.active, false);
   assert.equal(fixture.calls.at(-1), "route status");
 });
+
+test("runtime operation log lines keep UTF-8 characters split across output chunks", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-web-gpt-runtime-utf8-"));
+  const lines = [];
+  const host = new RuntimeHost({
+    app: { getPath: () => root, getVersion: () => "1.1.3" },
+    logger: { info: (event, data) => lines.push({ event, line: data?.line }), warn() {}, error() {} },
+    sourceRoot: root,
+    browserDescriptorPath: path.join(root, "launcher-browser.json"),
+    supervisor: {},
+  });
+  const script = [
+    "const bytes = Buffer.from('café ✓ 日本\\n', 'utf8');",
+    "process.stdout.write(bytes.subarray(0, 4));",
+    "setTimeout(() => process.stdout.write(bytes.subarray(4)), 100);",
+  ].join("\n");
+  host.command = () => ({ executable: process.execPath, args: ["-e", script], cwd: root });
+  try {
+    const result = await host.run("utf8-probe", []);
+    assert.equal(result.stdout, "café ✓ 日本\n");
+    assert.deepEqual(lines.filter(entry => entry.event === "runtime.stdout").map(entry => entry.line), ["café ✓ 日本"]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

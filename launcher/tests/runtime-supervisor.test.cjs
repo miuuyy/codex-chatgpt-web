@@ -2222,3 +2222,31 @@ test("observed CLI fresh-conversation changes retire completed tabs once and def
     assert.equal(lease.tabId, "new");
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test("child log lines keep UTF-8 characters split across output chunks", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-web-gpt-utf8-lines-"));
+  const lines = [];
+  const supervisor = new RuntimeSupervisor({
+    app: { getVersion: () => "0.2.0", isPackaged: false },
+    logger: { info: (event, data) => lines.push({ event, line: data?.line }), warn() {}, error() {} },
+    sourceRoot: root,
+    coreHome: root,
+    browserDescriptorPath: path.join(root, "launcher.json"),
+  });
+  const script = [
+    "const bytes = Buffer.from('café ✓ 日本\\n', 'utf8');",
+    "process.stdout.write(bytes.subarray(0, 4));",
+    "setTimeout(() => process.stdout.write(bytes.subarray(4), () => setInterval(() => {}, 1000)), 100);",
+  ].join("\n");
+  try {
+    supervisor.spawnChild("daemon", { executable: process.execPath, args: ["-e", script], cwd: root });
+    const deadline = Date.now() + 5_000;
+    while (!lines.some(entry => entry.event === "runtime.daemon_stdout") && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.deepEqual(lines.filter(entry => entry.event === "runtime.daemon_stdout").map(entry => entry.line), ["café ✓ 日本"]);
+  } finally {
+    await supervisor.stopChild("daemon").catch(() => {});
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
