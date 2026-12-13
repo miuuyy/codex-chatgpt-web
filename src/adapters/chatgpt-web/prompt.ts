@@ -597,6 +597,12 @@ export function compileChatGptWebPrompt(
       "Do not claim a new local inspection, command, edit, or verification unless it actually appears in the task history. If the latest request requires fresh local-computer access or a local mutation, state only that exact limitation instead of inventing success.",
       "Otherwise perform the full requested research, analysis, or synthesis with every capability actually available to you; do not stop at a plan or progress report.",
     ];
+  const clientToolReply = !parsed._compactionRequest && parsed._clientChatCompletions === true && parsed.options.outputFormat?.name === "client_tool_reply";
+  const clientToolReplyReminder = clientToolReply ? [
+    "The API client parses one JSON object with answer and calls, not raw prose or Markdown.",
+    "Put the user-requested reply inside the answer string even when the user asks to reply only with certain words or requests another format. Do not put the reply outside the object.",
+    "Propose listed client functions only in calls, never as prose or browser tool invocations. If no call is needed and the schema permits it, set calls to []. The client alone executes these calls.",
+  ] : [];
   const outputControlContract = parsed._compactionRequest
   ? []
   : [
@@ -726,6 +732,7 @@ export function compileChatGptWebPrompt(
           ...checkpointContract,
           answerContract,
           ...resume,
+          ...clientToolReplyReminder,
         ].join("\n"),
       };
       const imageTokens = images.reduce((sum, image) => sum + chatGptWebImageTokenReserve(image.detail), 0);
@@ -788,6 +795,7 @@ export function compileChatGptWebPrompt(
       "</codex_context_json>",
       "```",
       ...resume,
+      ...clientToolReplyReminder,
     ].join("\n");
     return { text, images, ...attachments };
   };

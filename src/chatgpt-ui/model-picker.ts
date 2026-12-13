@@ -37,7 +37,7 @@ const NAMED_GPT6_ROWS = { sol: /^GPT[-\s]?6\s+Sol$/i, astra: /^GPT[-\s]?6\s+Astr
 // 2026-11-23: Chat tab exposes "Latest" (6.2 Sol + 6 Pro) alongside an explicit "6" row.
 // Prefer explicit version rows before falling back to Latest so Latest and 6 never collide.
 const EXPLICIT_GPT6_ROW = /^(?:GPT[-\s]?)?6(?:\s+Astra)?(?:\s+Pro)?$/i;
-const EXPLICIT_GPT62_ROW = /^(?:GPT[-\s]?)?6\.2(?:\s+Sol)?$/i;
+export const EXPLICIT_GPT62_ROW = /^(?:GPT[-\s]?)?6\.2(?:\s+Sol)?$/i;
 // 2026-10-08 (388fca5), localized in 6.1.13: one row controls the latest family.
 // A match here is only a UI target. The caller still verifies version/name/effort.
 const LATEST_ROW = /^(?:Latest|最新|최신)$/i;
@@ -58,13 +58,40 @@ const gpt56PlainNoticeRow = `[role="menuitemradio"]${noExplicitName}:has(`
   + '> [data-menu-row-content] > div:only-of-type > span:first-child:not([hidden], [aria-hidden="true"])'
   + ':text-is("GPT-5.6") + span:last-child)';
 
+export function chatGptExplicitGpt62ModelOption(menu: Locator): Locator {
+  return menu.getByRole("menuitemradio", {
+    name: EXPLICIT_GPT62_ROW, exact: true, includeHidden: true,
+  });
+}
+
+export async function readChatGptExplicitGpt62State(
+  page: Page,
+  selector: string,
+  nameSource: string,
+): Promise<{ count: number; checked: boolean; soleChecked: boolean }> {
+  return page.evaluate(({ selector, nameSource }) => {
+    const container = document.querySelector(selector);
+    const menu = container?.closest('[role="menu"]') ?? container?.parentElement?.closest('[role="menu"]');
+    const rows = Array.from(menu?.querySelectorAll('[role="menuitemradio"]') ?? []);
+    const explicit = rows.filter(row => {
+      const candidates = [row.getAttribute("aria-label"), (row.textContent ?? "").replace(/\s+/g, " ").trim()]
+        .filter((text): text is string => Boolean(text));
+      return candidates.some(text => new RegExp(nameSource, "i").test(text));
+    });
+    const checked = explicit.find(row => row.getAttribute("aria-checked") === "true");
+    return {
+      count: explicit.length,
+      checked: checked !== undefined,
+      soleChecked: checked?.parentElement?.querySelectorAll(':scope > [role="menuitemradio"][aria-checked="true"]').length === 1,
+    };
+  }, { selector, nameSource });
+}
+
 export async function chatGptModelOption(menu: Locator, requested: {
   version: "5.6" | "6" | "6.2"; name: "sol" | "astra";
 }): Promise<Locator> {
   if (requested.version === "6.2") {
-    const explicit = menu.getByRole("menuitemradio", {
-      name: EXPLICIT_GPT62_ROW, exact: true, includeHidden: true,
-    });
+    const explicit = chatGptExplicitGpt62ModelOption(menu);
     if (await explicit.count() > 0) return explicit;
     return menu.getByRole("menuitemradio", {
       name: LATEST_ROW, exact: true, includeHidden: true,
@@ -157,7 +184,49 @@ export function parseChatGptModelAnnouncement(text: string): {
 }
 
 /** Read model evidence only from the slider's own active picker. */
-export async function readChatGptModelAnnouncements(slider: Locator): Promise<string[]> {
+export async function readChatGptModelAnnouncements(
+  slider: Locator,
+  page?: Page,
+  selector?: string,
+): Promise<string[]> {
+  if (page && selector) {
+    return page.evaluate((selector) => {
+      const container = document.querySelector(selector);
+      const element = container?.querySelector('[role="slider"]');
+      if (!(element instanceof HTMLElement)) return [];
+      const doc = element.ownerDocument;
+      const descriptions = (element.closest('[role="menuitem"]')?.getAttribute("aria-describedby") ?? "")
+        .split(/\s+/).filter(Boolean).map(id => doc.getElementById(id)?.textContent ?? "");
+      // 2026-09-29 capture (tests/chatgpt-model-family-browser.test.ts): only the effort
+      // is announced ("Pro, 5 of 5"); the model
+      // version is shown in the picker header as adjacent text nodes ("6" + "Pro").
+      const menu = element.closest('[role="menu"]');
+      const rendered = (node: Element): boolean => {
+        for (let parent: Element | null = node; parent; parent = parent.parentElement) {
+          if (parent.matches('[hidden], [inert], [aria-hidden="true"]')) return false;
+          const style = getComputedStyle(parent);
+          if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return false;
+        }
+        return true;
+      };
+      const headers = [...(menu?.querySelectorAll('[data-model-picker-view-toggle="true"]') ?? [])]
+        .filter(header => header.closest('[role="menu"]') === menu && rendered(header));
+      if (headers.length > 1) throw new Error("ChatGPT model picker exposes multiple active model headers");
+      if (headers.length === 1) {
+        const content = headers[0]!.querySelector("[data-menu-row-content]") ?? headers[0]!;
+        const words: string[] = [];
+        const walker = doc.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (node.parentElement && rendered(node.parentElement)) {
+            const word = node.textContent?.trim();
+            if (word) words.push(word);
+          }
+        }
+        descriptions.push(words.join(" "));
+      }
+      return descriptions;
+    }, selector);
+  }
   return slider.evaluate(element => {
     const doc = element.ownerDocument;
     const descriptions = (element.closest('[role="menuitem"]')?.getAttribute("aria-describedby") ?? "")
@@ -204,6 +273,7 @@ export interface ChatGptEffortActivation {
   menu: Locator;
   sliderContainer: Locator;
   slider: Locator;
+  page: Page;
 }
 
 // #993, November 15; extended November 23 for the three-family picker (Latest, 6, GPT-5.6 Sol).
@@ -280,18 +350,16 @@ export async function chatGptLockedEffortMessage(panel: Locator, label?: string)
 export async function waitForChatGptEffortRange(
   { menu, sliderContainer, slider }: ChatGptEffortActivation, timeout: number, signal?: AbortSignal,
 ): Promise<"slider" | "locked"> {
-  const stop = new AbortController();
-  const waitSignal = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
-  const options = { timeout, signal: waitSignal };
-  try {
-    return await Promise.race([
-      sliderContainer.waitFor({ state: "visible", ...options })
-        .then(() => slider.waitFor({ state: "attached", ...options })).then(() => "slider" as const),
-      chatGptLockedEffortPanel(menu).waitFor({ state: "visible", ...options }).then(() => "locked" as const),
-    ]);
-  } finally {
-    stop.abort();
+  const deadline = Date.now() + timeout;
+  await sliderContainer.waitFor({ state: "visible" });
+  while (Date.now() < deadline) {
+    signal?.throwIfAborted();
+    if (await chatGptLockedEffortPanel(menu).isVisible().catch(() => false)) return "locked";
+    if (await sliderContainer.isVisible().catch(() => false) && (await slider.count().catch(() => 0)) > 0) return "slider";
+    await new Promise(resolveSleep => setTimeout(resolveSleep, 50));
   }
+  signal?.throwIfAborted();
+  throw new Error("Timed out waiting for the ChatGPT effort slider");
 }
 
 export const CHATGPT_ACTIVE_EFFORT_SLIDER_SELECTOR =
@@ -328,7 +396,7 @@ async function visibleEffortSurface(
   const menu = await chatGptEffortMenuForControl(page, control);
   const surface = chatGptEffortSlider(page);
   if (await menu.isVisible().catch(() => false) || await surface.sliderContainer.isVisible().catch(() => false)) {
-    return { menu, ...surface };
+    return { menu, ...surface, page };
   }
   return undefined;
 }
@@ -367,7 +435,24 @@ export async function activateChatGptEffortMenu(
   await clearGhostEffortState(page, control);
   // Let Playwright wait for stable layout and hit testing after navigation.
   // A forced click can be delivered before the new renderer's viewport is usable.
-  await control.click({ timeout: Math.max(1, settleMs) });
+  const clickOptions = { timeout: Math.max(1, settleMs) };
+  try {
+    await control.click(clickOptions);
+  } catch (error) {
+    // Only the observed homepage notice is safe to dismiss. Do not dismiss
+    // arbitrary dialogs, click an approval, remove an overlay, or force the picker.
+    const homepageNotice = "beacon-modal-health_homepage_modal";
+    if (!(error instanceof Error) || error.name !== "TimeoutError"
+      || !error.message.split("\n").some(line => line.includes(homepageNotice) && line.includes("intercepts pointer events"))) throw error;
+    const overlay = page.locator(`.codex-dialog-overlay.${homepageNotice}[data-state="open"][aria-hidden="true"]`)
+      .filter({ visible: true });
+    if (await overlay.count() !== 1) throw error;
+    await page.keyboard.press("Escape");
+    await overlay.waitFor({ state: "hidden", timeout: clickOptions.timeout }).catch(() => {
+      throw new Error("ChatGPT's homepage notice is blocking the model picker and did not close on Escape", { cause: error });
+    });
+    await control.click(clickOptions);
+  }
   const clickedSurface = await waitForEffortSurface(page, control, settleMs);
   if (clickedSurface) return { method: "click", ...clickedSurface };
 
@@ -409,12 +494,34 @@ export function parseChatGptEffortSliderState(
 export async function readChatGptEffortSnapshot(
   sliderContainer: Locator,
   timeoutMs = 1_000,
+  page?: Page,
 ): Promise<ChatGptEffortSliderState & { available: boolean[] }> {
-  const deadline = Date.now() + timeoutMs;
-  do {
+  const readSnapshot = async () => {
+    if (page) {
+      const snapshot = await page.evaluate((selector) => {
+        const container = document.querySelector(selector);
+        if (!container) return { min: null, max: null, value: null, locks: [] as string[] };
+        const sliders = container.querySelectorAll('[role="slider"]');
+        const slider = sliders.length === 1 ? sliders[0] : undefined;
+        const power = container.hasAttribute("data-model-picker-power-slider")
+          && Boolean(container.querySelector('[data-orientation="horizontal"][aria-disabled="false"]'));
+        return {
+          min: slider?.getAttribute("aria-valuemin") ?? null,
+          max: slider?.getAttribute("aria-valuemax") ?? null,
+          value: slider?.getAttribute("aria-valuenow") ?? null,
+          locks: Array.from(container.querySelectorAll("[data-selected]"), tick =>
+            tick.getAttribute("data-locked") ?? (power ? "false" : null)),
+        };
+      }, CHATGPT_ACTIVE_EFFORT_SLIDER_SELECTOR);
+      if (!snapshot || typeof snapshot !== "object" || !Array.isArray(snapshot.locks)
+        || snapshot.min == null || snapshot.max == null || snapshot.value == null) {
+        throw new Error("ChatGPT effort availability could not be verified from its slider ticks");
+      }
+      return snapshot;
+    }
     // Read the range, selection and locks in one DOM revision. Separate Playwright
     // reads can straddle hydration and combine a five-step range with four ticks.
-    const snapshot = await sliderContainer.evaluate(container => {
+    return await sliderContainer.evaluate(container => {
       const sliders = container.querySelectorAll('[role="slider"]');
       const slider = sliders.length === 1 ? sliders[0] : undefined;
       const power = container.hasAttribute("data-model-picker-power-slider")
@@ -427,6 +534,10 @@ export async function readChatGptEffortSnapshot(
           tick.getAttribute("data-locked") ?? (power ? "false" : null)),
       };
     });
+  };
+  const deadline = Date.now() + timeoutMs;
+  do {
+    const snapshot = await readSnapshot();
     const state = parseChatGptEffortSliderState(snapshot.min, snapshot.max, snapshot.value);
     if (!state) throw new Error("ChatGPT effort slider exposed an invalid ARIA range");
     if (snapshot.locks.some(lock => lock !== "true" && lock !== "false")) break;

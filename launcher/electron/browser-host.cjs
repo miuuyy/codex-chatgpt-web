@@ -76,8 +76,6 @@ const AUTH_PROVIDER_HOSTS = new Set([
   "appleid.apple.com",
   "idmsa.apple.com",
 ]);
-const CLOUDFLARE_CHALLENGE_RECOVERY_DELAY_MS = 500;
-const CLOUDFLARE_CHALLENGE_RECOVERY_SETTLE_MS = 1_000;
 const COMPOSER_SELECTOR = [
   '[data-testid="prompt-textarea"]',
   "#prompt-textarea",
@@ -387,10 +385,6 @@ class BrowserHost {
     this.sessionRefreshOperation = null;
     this.authenticationRevision = 0;
     this.reauthenticationRequired = false;
-    this.cloudflareChallengeRecovery = null;
-    this.cloudflareChallengeRecoveryArmed = true;
-    this.cloudflareChallengeRecoveryDelayMs = CLOUDFLARE_CHALLENGE_RECOVERY_DELAY_MS;
-    this.cloudflareChallengeRecoverySettleMs = CLOUDFLARE_CHALLENGE_RECOVERY_SETTLE_MS;
     this.viewportCssKey = null;
     this.primaryRendererReady = false;
     this.primaryRendererRecovery = null;
@@ -1414,65 +1408,13 @@ class BrowserHost {
     if (!contents || contents.isDestroyed() || details?.webContentsId !== contents.id) return false;
     if (!isChatGptBackendUrl(details.url)) return false;
 
-    if (details.statusCode >= 200 && details.statusCode < 400) {
-      this.cloudflareChallengeRecoveryArmed = true;
-      return false;
-    }
     if (!isChatGptCloudflareChallengeResponse(details)) return false;
-    if (this.cloudflareChallengeRecovery) {
-      this.cloudflareChallengeRecoveryArmed = false;
-      return true;
+    this.logger.warn("browser.human_verification_required");
+    if (!this.activeTraceId && !this.manualOperation) {
+      this.setState({ status: "error", loading: false,
+        message: "ChatGPT requires human verification. Inspect the current browser tab; no request was resent." });
     }
-    if (this.activeTraceId || this.manualOperation) {
-      this.logger.warn("browser.cloudflare_challenge_not_reloaded", {
-        reason: this.activeTraceId ? "turn-active" : "manual-operation-active",
-        url: details.url,
-      });
-      return true;
-    }
-    if (!this.cloudflareChallengeRecoveryArmed) {
-      this.logger.warn("browser.cloudflare_challenge_persisted", { url: details.url });
-      return true;
-    }
-    this.cloudflareChallengeRecoveryArmed = false;
-    this.logger.warn("browser.cloudflare_challenge_detected", { url: details.url });
-    const recovery = this.reloadHomeAfterCloudflareChallenge();
-    const tracked = recovery
-      .catch((error) => {
-        const message = error instanceof Error ? error.message : String(error);
-        this.logger.error("browser.cloudflare_challenge_recovery_failed", { message });
-        this.setState({ status: "error", message, loading: false });
-      })
-      .finally(() => {
-        if (this.cloudflareChallengeRecovery === tracked) this.cloudflareChallengeRecovery = null;
-      });
-    this.cloudflareChallengeRecovery = tracked;
     return true;
-  }
-
-  async reloadHomeAfterCloudflareChallenge() {
-    const contents = this.view.webContents;
-    this.setState({
-      status: "loading",
-      message: "Refreshing ChatGPT security check",
-      loading: true,
-    });
-    await sleep(this.cloudflareChallengeRecoveryDelayMs);
-    if (contents.isDestroyed()) throw new Error("ChatGPT browser closed during security-check recovery");
-    const url = contents.getURL();
-    if (!url.startsWith(CHATGPT_ORIGIN)) {
-      throw new Error("ChatGPT security-check recovery lost its owned browser page");
-    }
-
-    // Only responses from this new document may prove that the challenge cleared.
-    this.cloudflareChallengeRecoveryArmed = false;
-    await contents.loadURL(url);
-    await sleep(this.cloudflareChallengeRecoverySettleMs);
-    if (!this.cloudflareChallengeRecoveryArmed) {
-      throw new Error("ChatGPT security check is still blocking backend requests. Reload ChatGPT and retry.");
-    }
-    await this.probeAuthentication();
-    this.logger.info("browser.cloudflare_challenge_recovered", { url });
   }
 
   snapshot() {

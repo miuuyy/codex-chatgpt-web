@@ -256,6 +256,7 @@ export class ChatGptMarkdownBuffer {
     private readonly transform: (markdown: string) => string = markdown => markdown,
     private readonly stabilityMs = 750,
     private readonly delivery: "stream" | "complete" = "stream",
+    private readonly textFormat: "markdown" | "literal" = "markdown",
   ) {
     if (!Number.isFinite(stabilityMs) || stabilityMs < 0) {
       throw new Error("ChatGPT Markdown stability window must be a non-negative finite number");
@@ -541,7 +542,11 @@ export class ChatGptMarkdownBuffer {
   }
 
   private commit(segment: ChatGptMarkdownSegment): string {
-    const block = this.transform(chatGptHtmlToMarkdown(segment.html));
+    // Strict JSON must keep the browser's literal text. Turndown escapes
+    // Markdown punctuation, including JSON array brackets and tool IDs.
+    // Retain non-text horizontal rules as evidence of extra content.
+    const literal = this.textFormat === "literal" && segment.tag !== "hr";
+    const block = this.transform(literal ? segment.text : chatGptHtmlToMarkdown(segment.html));
     if (!block) return "";
     const separator = this.markdown
       ? segment.group !== undefined && segment.group === this.lastGroup ? "\n" : "\n\n"

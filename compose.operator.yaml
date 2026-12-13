@@ -1,0 +1,8 @@
+# Explicitly opt in; never add this listener to the default agents-only deployment.
+services:
+  chatgpt-web-bridge:
+    environment:
+      CHATGPT_WEB_OPERATOR_CONSOLE: "1"
+      CHATGPT_WEB_OPERATOR_PASSWORD: "${CHATGPT_WEB_OPERATOR_PASSWORD:?Set a separate 43-128-character random operator password}"
+    ports:
+      - "127.0.0.1:17843:17843"

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { chatGptModelFamilyMatches, selectChatGptModelFamily } from "../src/adapters/chatgpt-web/model-selection";
+import { assertChatGptModelFamily, chatGptModelFamilyMatches, selectChatGptModelFamily } from "../src/adapters/chatgpt-web/model-selection";
+import { CHATGPT_ACTIVE_EFFORT_SLIDER_SELECTOR } from "../src/chatgpt-ui/model-picker";
 import { chatGptUsageModelFromAnnouncements } from "../src/adapters/chatgpt-web/limits";
 
 test("model selection recognizes Latest in the launcher languages without accepting other model names", async () => {
@@ -130,5 +131,48 @@ test("coexisting Latest and 6 rows resolve 6 to explicit 6 and 6.2 to Latest wit
     } } as unknown as Parameters<typeof selectChatGptModelFamily>[0];
     expect(await selectChatGptModelFamily(menu, family, async () => menu)).toBe(menu);
     expect(matched).toEqual([expectedRow]);
+  }
+});
+
+test("split GPT-6.2 picker requires an explicit checked model and matching effort evidence", async () => {
+  const menu = (label: string, announcements: string[], singleChecked = true) => ({
+    page: {
+      evaluate: async (fn: unknown, selector: unknown) => {
+        const source = typeof fn === "function" ? fn.toString() : "";
+        if (source.includes("menuitemradio")) {
+          return {
+            count: label === "GPT-6.2" ? 1 : 0,
+            checked: label === "GPT-6.2" && singleChecked,
+            soleChecked: label === "GPT-6.2" && singleChecked,
+          };
+        }
+        if (selector === CHATGPT_ACTIVE_EFFORT_SLIDER_SELECTOR) return announcements;
+        return true;
+      },
+    },
+    menu: {
+      getByRole: (_role: string, options: { name: RegExp }) => ({
+        count: async () => options.name.test(label) ? 1 : 0,
+        getAttribute: async () => "true",
+        evaluate: async () => singleChecked,
+      }),
+    },
+    slider: {
+      getAttribute: async (name: string) => name === "aria-valuemin" ? "0" : "2",
+      evaluate: async () => announcements,
+    },
+  }) as unknown as Parameters<typeof assertChatGptModelFamily>[0];
+
+  await assertChatGptModelFamily(menu("GPT-6.2", ["High, 3 of 3.", "High"]), "6.2", "high", 2);
+  for (const [label, evidence, singleChecked] of [
+    ["Latest", ["High"], true],
+    ["GPT-6.2", [], true],
+    ["GPT-6.2", ["High", "6 High"], true],
+    ["GPT-6.2", ["High", "Medium"], true],
+    ["GPT-6.2", ["High, 2 of 3."], true],
+    ["GPT-6.2", ["High"], false],
+  ] as const) {
+    await expect(assertChatGptModelFamily(menu(label, [...evidence], singleChecked), "6.2", "high", 2))
+      .rejects.toThrow("could not be selected and verified");
   }
 });

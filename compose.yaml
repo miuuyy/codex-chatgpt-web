@@ -1,0 +1,44 @@
+name: chatgpt-web-bridge
+
+x-runtime: &runtime
+  image: chatgpt-web-bridge:local
+  build: .
+  user: "${BRIDGE_UID:-1000}:${BRIDGE_GID:-1000}"
+  init: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  shm_size: 1gb
+  environment:
+    HOME: /data
+  volumes:
+    - "${BRIDGE_APPDATA:-/mnt/user/appdata/chatgpt-web-bridge}:/data"
+
+services:
+  chatgpt-web-bridge:
+    <<: *runtime
+    restart: unless-stopped
+    environment:
+      HOME: /data
+      CHATGPT_WEB_COMPAT_TOKEN: "${CHATGPT_WEB_COMPAT_TOKEN:?Set a bridge token in .env}"
+      CHATGPT_WEB_CODEX_TOKEN: "${CHATGPT_WEB_CODEX_TOKEN:-}"
+      CHATGPT_WEB_HEADLESS: "${CHATGPT_WEB_HEADLESS:-0}"
+      CHATGPT_WEB_MCP_HARNESS: "${CHATGPT_WEB_MCP_HARNESS:-0}"
+      CHATGPT_WEB_MCP_TUNNEL_ID: "${CHATGPT_WEB_MCP_TUNNEL_ID:-}"
+    ports:
+      - "127.0.0.1:17842:17842"
+    networks: [agents]
+
+  browser-login:
+    <<: *runtime
+    profiles: [login]
+    command: ["login"]
+    environment:
+      HOME: /data
+      VNC_PASSWORD: "${VNC_PASSWORD:-}"
+    ports:
+      - "127.0.0.1:5900:5900"
+
+networks:
+  agents:
+    external: true
+    name: "${BRIDGE_NETWORK:-agent-net}"

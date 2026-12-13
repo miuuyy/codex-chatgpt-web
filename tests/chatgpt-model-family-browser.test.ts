@@ -368,3 +368,27 @@ test.skipIf(!process.env.CHATGPT_DOM_TEST_BROWSER)("retirement subtitles do not 
     expect(await option.count()).toBe(2);
   } finally { await browser.close(); }
 }, 30_000);
+
+// Reconstruct the split picker: effort in the slider view, explicit model in the
+// same picker's advanced view. The fixture contains no account or page content.
+test.skipIf(!process.env.CHATGPT_DOM_TEST_BROWSER)("split picker proves GPT-6.2 High from the checked explicit row and the effort-only slider", async () => {
+  const fixture = nov23Picker(false)
+    .replace("<span>Latest</span>", "<span>GPT-6.2</span>")
+    .replace("const efforts=['Instant','Medium','High','Extra High','Pro'];", "const efforts=['Instant','Medium','High'];")
+    .replace("Math.min(4,value+", "Math.min(2,value+")
+    .replace('aria-valuemax="4"', 'aria-valuemax="2"')
+    .replace("document.querySelector('#model').textContent=modelText;", "document.querySelector('#model').textContent='';")
+    .replace("document.querySelector('#effort').textContent=effortText;", "document.querySelector('#effort').textContent=e;")
+    .replace("document.querySelector('#status').textContent=statusText;", "document.querySelector('#status').textContent=e+', '+(value+1)+' of 3.';");
+  const browser = await chromium.launch({ executablePath: process.env.CHATGPT_DOM_TEST_BROWSER, headless: true });
+  try {
+    const worker = Object.create(ChatGptBrowserWorker.prototype) as any;
+    const caps = { localToolsEnabled: false, solAvailable: true, extraHighAvailable: false, proAvailable: false };
+    const page = await browser.newPage();
+    await page.setContent(fixture);
+    const mode = await worker.selectModelAndEffort(page, CHATGPT_WEB_MODEL_ID, "high", caps, undefined, false, "6.2");
+    expect(mode.selection.label).toBe("High");
+    await worker.assertSelectedEffort(page, mode);
+    expect(await page.locator("#prompt-textarea").innerText()).toBe("Draft");
+  } finally { await browser.close(); }
+}, 60_000);

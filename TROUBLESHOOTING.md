@@ -22,6 +22,10 @@ log are more useful than another reinstall.
 ### Browser diagnostic retention
 
 Browser checkpoints are stored under `~/.codex-chatgpt-web/diagnostics/browser-turns/`.
+Routine checkpoints contain timestamps and stage names. Failures and stalls also capture sanitized
+page structure. For a short reproduction set `CODEX_CHATGPT_WEB_BROWSER_DIAGNOSTICS=structural`
+to capture structure at all stages without collecting screenshots. A value of `1` also captures PNGs.
+Retention runs asynchronously after the terminal trace marker is written.
 Failed captures are retained for up to three days within a 100 MB budget for finished captures.
 Newer failures take priority over older failures and the ten most recent successful captures.
 Active captures are never removed by cleanup. A burst of failures can exhaust the disk budget,

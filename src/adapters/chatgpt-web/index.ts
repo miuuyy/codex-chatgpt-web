@@ -25,7 +25,7 @@ import { ChatGptBrowserWorker, chatGptSuspensionClock, remainingStageBudgetMs } 
 import { extractChatGptTurnEnvironment, extractChatGptTurnIdentity, priorChatGptAbortedTurnIds } from "./environment";
 import { CHATGPT_WEB_LUNA_MODEL_ID, resolveChatGptWebModelMode, type ChatGptWebCapabilities } from "./model";
 import { chatGptReadOnlyContextWarning, compileChatGptWebPrompt } from "./prompt";
-import { createChatGptStructuredOutputValidator } from "./output-validation";
+import { createChatGptStructuredOutputValidator, unwrapClientToolReply } from "./output-validation";
 import { chatGptWebTurnRetryPolicy } from "./retry-policy";
 import { TurnBroker, type BrokerToolRequest, type BrokerToolResult, type TurnBrokerOwner } from "./turn-broker";
 import { ChatGptTextFeed, ChatGptTraceFeed, chatGptCompactionSourceExecutionKey, chatGptInstructionLineage, chatGptThreadOwnershipKey, chatGptTurnExecutionKey, chatGptTurnRetryKey, chatGptTurnRoundKey, chatGptTurnSessions, type ChatGptBrowserOutcome, type ChatGptTraceEvent, type ChatGptTurnRuntime, type ChatGptTurnSession } from "./turn-execution";
@@ -731,6 +731,10 @@ export function createChatGptWebAdapter(
         reasoning: parsed.options.reasoning,
         ...(parsed._chatgptModelFamily ? { modelFamily: parsed._chatgptModelFamily } : {}),
         capabilities: turnCapabilities,
+        allowStreamReplyRecovery: parsed._clientChatCompletions === true,
+        literalClientToolReply: parsed._clientChatCompletions === true
+          && parsed.options.outputFormat?.strict === true
+          && parsed.options.outputFormat.name === "client_tool_reply",
         prepare: transactionId => prepareWith(checkpointInput.parsed, transactionId),
         ...(resumeInput ? { prepareResume: (transactionId?: string) => prepareWith(resumeInput, transactionId) } : {}),
         ...(retainConversation ? { retainConversation: true, conversationKey } : {}),
@@ -894,6 +898,8 @@ export function createChatGptWebAdapter(
           ? undefined
           : createChatGptStructuredOutputValidator(parsed.options.outputFormat);
         const bufferStructuredOutput = structuredOutputValidator !== undefined;
+        const canUnwrapClientToolReply = parsed._clientChatCompletions === true
+          && parsed.options.outputFormat?.name === "client_tool_reply" && bufferStructuredOutput;
         const retryKey = `${executionNamespace}:${chatGptTurnRetryKey(parsed)}`;
         const exhaustedRetry = chatGptWebTurnRetryPolicy.exhaustedError(retryKey);
         if (exhaustedRetry) {
@@ -1317,9 +1323,10 @@ export function createChatGptWebAdapter(
               if (session.runtime.text.value() !== settled.answer) {
                 throw new Error("ChatGPT browser Markdown stream did not reproduce the completed answer");
               }
-              structuredOutputValidator?.(settled.answer);
+              const finalAnswer = canUnwrapClientToolReply ? unwrapClientToolReply(settled.answer) : settled.answer;
+              structuredOutputValidator?.(finalAnswer);
               if (bufferStructuredOutput) {
-                emitRoundBatch(buffer => emitTextDeltas([settled.answer], buffer));
+                emitRoundBatch(buffer => emitTextDeltas([finalAnswer], buffer));
               }
               const reasoning = session.roundReasoning(roundKey);
               session.setFinalReasoning(reasoning);
@@ -1428,9 +1435,10 @@ export function createChatGptWebAdapter(
                 if (session.runtime.text.value() !== completedOutcome.answer) {
                   throw new Error("ChatGPT browser Markdown stream did not reproduce the completed answer");
                 }
-                structuredOutputValidator?.(completedOutcome.answer);
+                const finalAnswer = canUnwrapClientToolReply ? unwrapClientToolReply(completedOutcome.answer) : completedOutcome.answer;
+                structuredOutputValidator?.(finalAnswer);
                 if (bufferStructuredOutput) {
-                  emitRoundBatch(buffer => emitTextDeltas([completedOutcome.answer], buffer));
+                  emitRoundBatch(buffer => emitTextDeltas([finalAnswer], buffer));
                 }
                 emitRoundBatch(buffer => emitBrowserCompletion(
                   completedOutcome,

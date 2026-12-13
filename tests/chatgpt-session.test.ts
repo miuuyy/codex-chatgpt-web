@@ -280,16 +280,22 @@ function reasoningPicker(options: { max?: string; locks?: Array<string | null>; 
   const keys: string[] = [];
   const hidden = {
     filter() { return this; }, last() { return this; }, getByText() { return this; },
+    count: async () => 0,
     isVisible: async () => false,
+    getByRole: () => hidden,
     waitFor: ({ signal }: { signal: AbortSignal }) => new Promise<void>((_resolve, reject) => {
       signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
     }),
   };
-  const sliderControl = { press: async (key: string) => { keys.push(key); value += key === "ArrowRight" ? 1 : -1; } };
+  const sliderControl = { press: async (key: string) => { keys.push(key); value += key === "ArrowRight" ? 1 : -1; }, isVisible: async () => false, count: async () => 1, getByRole: () => sliderControl };
   const slider = {
     isVisible: async () => false, // Live DOM: aria-hidden=true, zero-width semantic span.
+    count: async () => options.missing ? 0 : 1,
     filter: () => { throw new Error("Semantic input must not be visibility-filtered"); },
-    waitFor: async ({ state }: { state: string }) => { expect(state).toBe("attached"); },
+    waitFor: async ({ state }: { state: string }) => {
+      expect(state).toBe("attached");
+      if (options.missing) throw new Error("effort container never hydrated");
+    },
     getAttribute: async (name: string) => ({ "aria-valuemin": "0", "aria-valuemax": options.staleAttributeMax ?? max(), "aria-valuenow": String(value), "aria-hidden": "true" })[name] ?? null,
     locator: () => sliderControl,
   };
@@ -322,13 +328,30 @@ function reasoningPicker(options: { max?: string; locks?: Array<string | null>; 
     innerText: async () => opened ? "Thinking effort" : ["Instant", "Medium", "High", "Extra High", "Pro"][value]!,
     getAttribute: async (name: string) => name === "aria-expanded" ? String(opened) : null,
   };
-  const composer = { filter() { return this; }, last() { return this; }, count: async () => 1, isEditable: async () => true, locator: () => ({ count: async () => 1, locator: () => control }) };
-  const modelRows = { count: async () => 3, first() { return this; }, waitFor: async () => {}, nth: () => { throw new Error("Model rows are not effort choices"); } };
-  const menu = { filter() { return this; }, last() { return this; }, isVisible: async () => true,
+  const composer = { filter() { return this; }, last() { return this; }, count: async () => 1, isEditable: async () => true, isVisible: async () => true, getByRole: () => control, locator: () => ({ count: async () => 1, locator: () => control, isVisible: async () => true, getByRole: () => control }) };
+  const modelRows = { count: async () => 3, first() { return this; }, waitFor: async () => {}, nth: () => { throw new Error("Model rows are not effort choices"); }, isVisible: async () => true, getByRole: () => modelRows };
+  const menu = { filter() { return this; }, last() { return this; }, isVisible: async () => true, count: async () => 1, getByRole: () => modelRows,
     locator: (selector: string) => selector.includes('data-model-picker-view="advanced"') ? hidden : modelRows };
   const page = {
     url: () => "https://chatgpt.com/",
-    evaluate: async () => true,
+    isVisible: async () => true,
+    evaluate: async (_fn: unknown, selector: unknown) => {
+      if (selector !== CHATGPT_ACTIVE_EFFORT_SLIDER_SELECTOR) return true;
+      if (options.missing) throw new Error("effort container never hydrated");
+      return await container.evaluate(root => {
+        const sliders = root.querySelectorAll('[role="slider"]');
+        const slider = sliders[0];
+        const power = root.hasAttribute("data-model-picker-power-slider")
+          && Boolean(root.querySelector('[data-orientation="horizontal"][aria-disabled="false"]'));
+        return {
+          min: slider?.getAttribute("aria-valuemin") ?? null,
+          max: slider?.getAttribute("aria-valuemax") ?? null,
+          value: slider?.getAttribute("aria-valuenow") ?? null,
+          locks: Array.from(root.querySelectorAll("[data-selected]"), tick =>
+            tick.getAttribute("data-locked") ?? (power ? "false" : null)),
+        };
+      });
+    },
     locator: (selector: string) => {
       if (selector === CHATGPT_COMPOSER_SELECTOR) return composer;
       if (selector === CHATGPT_EFFORT_MENU_SELECTOR) return menu;
@@ -453,6 +476,7 @@ test("capability detection activates a closed Radix effort control and captures 
   const events: string[] = [];
   const slider = {
     waitFor: async ({ state }: { state: string }) => { expect(state).toBe("attached"); },
+    count: async () => 1,
   };
   const sliderContainer = {
     filter() { return this; },
@@ -465,17 +489,17 @@ test("capability detection activates a closed Radix effort control and captures 
     evaluate: async (read: (element: Element) => unknown) => {
       const { createDocument } = require("@mixmark-io/domino") as { createDocument(html: string): Document };
       const document = createDocument(`<div data-model-reasoning-effort-slider>
-        <span data-orientation="horizontal" aria-disabled="true">
-          <span data-selected="true"></span>
-          <span data-selected="false"></span>
-          <span data-selected="false"></span>
+        <span data-orientation="horizontal" aria-disabled="true" aria-valuemin="0" aria-valuemax="2" aria-valuenow="0">
+          <span data-selected="true" data-locked="false"></span>
+          <span data-selected="false" data-locked="false"></span>
+          <span data-selected="false" data-locked="false"></span>
         </span>
         <span role="slider" aria-valuemin="0" aria-valuemax="2" aria-valuenow="0"></span>
       </div>`);
       return read(document.querySelector("[data-model-reasoning-effort-slider]")!);
     },
   };
-  const ownedMenu = { isVisible: async () => pointerOpened, locator: () => ({ waitFor: () => new Promise<void>(() => {}) }) };
+  const ownedMenu = { isVisible: async () => pointerOpened, locator: () => ({ waitFor: () => new Promise<void>(() => {}), isVisible: async () => false }) };
   const hiddenSurface = {
     filter() { return this; },
     last() { return this; },

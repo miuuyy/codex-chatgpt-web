@@ -482,54 +482,20 @@ test("only an explicit Cloudflare challenge on a ChatGPT backend response trigge
   }), false);
 });
 
-test("the idle home browser performs one bounded reload for a Cloudflare challenge burst", async () => {
+test("idle or active verification reports the check without navigating or replaying", () => {
   const calls = [];
-  const fixture = Object.assign(Object.create(BrowserHost.prototype), {
-    turnTabs: new Map(),
-    manualOperation: null,
-    cloudflareChallengeRecovery: null,
-    cloudflareChallengeRecoveryArmed: true,
-    cloudflareChallengeRecoveryDelayMs: 0,
-    cloudflareChallengeRecoverySettleMs: 0,
-    view: {
-      webContents: {
-        id: 42,
-        getURL: () => "https://chatgpt.com/",
-        isDestroyed: () => false,
-        loadURL: async (url) => calls.push(["loadURL", url]),
-      },
-    },
-    logger: {
-      info: (event, detail) => calls.push(["info", event, detail]),
-      warn: (event, detail) => calls.push(["warn", event, detail]),
-      error: (event, detail) => calls.push(["error", event, detail]),
-    },
-    setState: (patch) => calls.push(["setState", patch]),
-    probeAuthentication: async () => calls.push(["probeAuthentication"]),
-  });
-  const challenge = {
-    statusCode: 403,
-    url: "https://chatgpt.com/backend-api/subscriptions",
-    webContentsId: 42,
-    responseHeaders: { "cf-mitigated": ["challenge"] },
+  const fixture = {
+    view: { webContents: { id: 42, isDestroyed: () => false,
+      loadURL: () => { throw new Error("must not navigate"); } } },
+    logger: { warn: event => calls.push(event) }, setState: patch => calls.push(patch.status),
   };
-
+  const challenge = { statusCode: 403, url: "https://chatgpt.com/backend-api/subscriptions",
+    webContentsId: 42, responseHeaders: { "cf-mitigated": ["challenge"] } };
   assert.equal(BrowserHost.prototype.handleChatGptBackendResponse.call(fixture, challenge), true);
+  assert.deepEqual(calls, ["browser.human_verification_required", "error"]);
+  fixture.activeTraceId = "active";
   assert.equal(BrowserHost.prototype.handleChatGptBackendResponse.call(fixture, challenge), true);
-  await fixture.cloudflareChallengeRecovery;
-
-  assert.deepEqual(calls.filter(([name]) => name === "loadURL"), [
-    ["loadURL", "https://chatgpt.com/"],
-  ]);
-  assert.equal(fixture.cloudflareChallengeRecoveryArmed, false);
-
-  BrowserHost.prototype.handleChatGptBackendResponse.call(fixture, {
-    statusCode: 200,
-    url: "https://chatgpt.com/backend-api/subscriptions",
-    webContentsId: 42,
-    responseHeaders: { "content-type": ["application/json"] },
-  });
-  assert.equal(fixture.cloudflareChallengeRecoveryArmed, true);
+  assert.deepEqual(calls, ["browser.human_verification_required", "error", "browser.human_verification_required"]);
 });
 
 function createContents() {

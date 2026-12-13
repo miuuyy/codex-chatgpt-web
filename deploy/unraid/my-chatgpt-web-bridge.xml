@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Container version="2">
+  <Name>chatgpt-web-bridge</Name>
+  <Repository>ghcr.io/turtlegostutututu/chatgpt-web-agent-bridge:main</Repository>
+  <WebUI>http://[IP]:17843/vnc.html</WebUI>
+  <Network>bridge</Network>
+  <Privileged>false</Privileged>
+  <Registry>https://github.com/TurtleGoStuTuTuTu/chatgpt-web-agent-bridge/pkgs/container/chatgpt-web-agent-bridge</Registry>
+  <Project>https://github.com/TurtleGoStuTuTuTu/chatgpt-web-agent-bridge</Project>
+  <Overview>Unofficial bridge for Hermes Agent, OpenCode, and Codex. Use the optional private operator console for sign-in and manual verification, or use the one-time login container. Use Docker Engine 28 or newer, and keep both the appdata and API private.</Overview>
+  <Category>Tools:</Category>
+  <ExtraParams>--user=1000:1000 --init --cap-drop=ALL --security-opt=no-new-privileges:true --shm-size=1g --publish=127.0.0.1:17842:17842 --publish=127.0.0.1:17843:17843</ExtraParams>
+  <Config Name="Appdata" Target="/data" Default="/mnt/user/appdata/chatgpt-web-bridge" Mode="rw" Description="Private signed-in Chromium profile. Use the same path used during browser setup." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/chatgpt-web-bridge</Config>
+  <Config Name="Browser home" Target="HOME" Default="/data" Mode="" Description="Keep the browser home in the persistent appdata directory." Type="Variable" Display="advanced" Required="true" Mask="false">/data</Config>
+  <Config Name="Bridge appdata home" Target="CODEX_CHATGPT_WEB_HOME" Default="/data" Mode="" Description="Leave at /data. This is the in-container location of the bridge config, saved sign-in state and diagnostics. Change the Appdata host path above to move those files." Type="Variable" Display="advanced" Required="true" Mask="false">/data</Config>
+  <Config Name="Hermes and OpenCode token" Target="CHATGPT_WEB_COMPAT_TOKEN" Default="" Mode="" Description="Paste a unique random bearer token. Treat this like a password." Type="Variable" Display="always" Required="true" Mask="true"></Config>
+  <Config Name="Codex token (optional)" Target="CHATGPT_WEB_CODEX_TOKEN" Default="" Mode="" Description="Use a different random bearer token for the Codex relay. Blank disables Codex." Type="Variable" Display="always" Required="false" Mask="true"></Config>
+  <Config Name="Private operator console" Target="CHATGPT_WEB_OPERATOR_CONSOLE" Default="0" Mode="" Description="1 enables the password-protected CamoFox browser view. Off by default. The prefilled console mapping is loopback-only. For intentional direct access on a trusted LAN, see the private operator console guide before changing only the 17843 binding in Extra Parameters." Type="Variable" Display="advanced" Required="false" Mask="false">0</Config>
+  <Config Name="Operator password (optional)" Target="CHATGPT_WEB_OPERATOR_PASSWORD" Default="" Mode="" Description="Generate a separate random 43–128-character password with your password manager (letters, digits, underscores or hyphens). Never reuse an API token. Only needed for the private operator console." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
+  <Config Name="Codex MCP harness (optional)" Target="CHATGPT_WEB_MCP_HARNESS" Default="0" Mode="" Description="0 keeps browser-only. 1 enables the Codex-only MCP harness and requires the separate Codex token, dedicated tunnel ID, and private mcp-runtime-key file in appdata." Type="Variable" Display="advanced" Required="false" Mask="false">0</Config>
+  <Config Name="Codex MCP tunnel ID (optional)" Target="CHATGPT_WEB_MCP_TUNNEL_ID" Default="" Mode="" Description="Dedicated OpenAI tunnel ID for the Codex Unraid connector. Do not paste a runtime key in this field." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
+  <Config Name="Browser diagnostics" Target="CODEX_CHATGPT_WEB_BROWSER_DIAGNOSTICS" Default="0" Mode="" Description="0 (default) keeps ordinary snapshots lightweight, with no screenshots. structural records detailed JSON at every checkpoint. 1 also saves PNG screenshots that may contain private chats or account data. Return to 0 after troubleshooting." Type="Variable" Display="advanced" Required="false" Mask="false">0</Config>
+</Container>

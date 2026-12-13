@@ -206,7 +206,13 @@ printf '#!/bin/sh\\nexit 0\\n' > squashfs-root/resources/app.asar.unpacked/asset
 test("CI packages and smoke-launches on macOS, Windows, and Linux", () => {
   const ci = fs.readFileSync(path.join(repositoryRoot, ".github", "workflows", "ci.yml"), "utf8");
   const release = fs.readFileSync(path.join(repositoryRoot, ".github", "workflows", "release.yml"), "utf8");
-  assert.match(ci, /macos-15, ubuntu-latest, windows-latest/);
+  const os = /^\s*os:[ \t]*\[([^\r\n\]]+)\][ \t]*$/m.exec(ci);
+  assert.ok(os, "CI must define an OS matrix");
+  const runners = os[1].split(",").map((label) => label.trim());
+  assert.ok(runners.some((label) => /^macos-(?:\d+|latest)$/.test(label)), "CI must include a hosted macOS runner");
+  assert.ok(runners.includes("ubuntu-latest"), "CI must include an Ubuntu runner");
+  assert.ok(runners.includes("windows-latest"), "CI must include a Windows runner");
+  assert.match(ci, /runs-on:\s*\$\{\{\s*matrix\.os\s*\}\}/);
   assert.match(ci, /bun run app:package/);
   assert.match(ci, /bun run app:smoke/);
   assert.match(ci, /prepare-linux-libnotify\.sh/);

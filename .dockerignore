@@ -1,0 +1,7 @@
+**
+!package.json
+!bun.lock
+!src/
+!src/**
+!deploy/
+!deploy/**

@@ -1276,6 +1276,8 @@ test("large Markdown-rich context uses one plain-text editing command before exa
 
   await attachPrompt.call({
     activeComposer: async () => composer,
+    clearComposerViaKeyboard: async () => { calls.push(["fill", ""]); },
+    focusComposer: async () => { calls.push(["focus"]); },
     insertPromptText,
     assertPromptAttached: async (_page: unknown, value: string) => { asserted = value; },
   }, dialogPage("").page, prompt, false);
@@ -1300,6 +1302,7 @@ test("plain-text editing command fails closed when the focused composer rejects 
 
   await expect(insertPromptText.call({
     activeComposer: async () => composer,
+    focusComposer: async () => {},
   }, {}, "literal `markdown`"))
     .rejects.toThrow("rejected the plain-text editing command");
 });
@@ -1482,6 +1485,9 @@ test("connector selection re-resolves the active composer after ChatGPT replaces
     config: { appName: "Codex Native2" },
     connectorIsSelected: async () => connectorSelected,
     selectedConnectorControl: () => selectedConnector,
+    clearComposerViaKeyboard: async () => { calls.push(["fill", ""]); },
+    clearChatGptComposerState: async () => { calls.push(["fill", ""]); },
+    focusComposer: async () => { calls.push(["focus"]); },
     activeComposer: async () => {
       activeComposerCalls += 1;
       return connectorSelected ? selectedComposer : initialComposer;
@@ -1541,6 +1547,9 @@ test("connector selection moves highlight to the exact hidden-viewport row befor
     config: { appName: "Codex Native2 DEV" },
     connectorIsSelected: async () => selected,
     selectedConnectorControl: () => selectedConnector,
+    clearComposerViaKeyboard: async () => {},
+    clearChatGptComposerState: async () => {},
+    focusComposer: async () => {},
     activeComposer: async () => selected ? selectedComposer : initialComposer,
   }, page)).resolves.toBe(selectedComposer);
   expect(keys).toEqual(["ArrowDown", "ArrowDown", "Enter"]);
@@ -1627,6 +1636,9 @@ test("connector selection retriggers the complete mention after a fresh-page hyd
     connectorIsSelected: async () => selected,
     connectorMentionRowTitles: async () => [],
     selectedConnectorControl: () => selectedConnector,
+    clearComposerViaKeyboard: async () => { calls.push("clear"); },
+    clearChatGptComposerState: async () => { calls.push("clear"); },
+    focusComposer: async () => { calls.push("focus"); },
     activeComposer: async () => {
       activeComposerCalls += 1;
       return selected ? selectedComposer : initialComposer;
@@ -1723,6 +1735,8 @@ test("connector verification preserves the host-refreshed catalog evidence", asy
     connectorMentionFailure: prototype.connectorMentionFailure,
     connectorMentionRowTitles: prototype.connectorMentionRowTitles,
     clearChatGptComposerState: async () => { await initialComposer.fill(); },
+    clearComposerViaKeyboard: async () => {},
+    focusComposer: async () => {},
     selectedConnectorControl: () => selectedConnector,
     selectConnector: prototype.selectConnector,
   };
@@ -1742,28 +1756,33 @@ test("connector verification preserves the host-refreshed catalog evidence", asy
   }
 });
 
-for (const captureScreenshots of [false, true]) test(`connector failure persists safe checkpoints with opt-in screenshots (${captureScreenshots})`, async () => {
+for (const mode of [undefined, "structural", "1"]) test(`connector failure persists safe checkpoints with diagnostic mode ${mode ?? "default"}`, async () => {
   const diagnosticsRoot = mkdtempSync(join(tmpdir(), "cgw-connector-verification-"));
   const previousCapture = process.env.CODEX_CHATGPT_WEB_BROWSER_DIAGNOSTICS;
-  if (captureScreenshots) process.env.CODEX_CHATGPT_WEB_BROWSER_DIAGNOSTICS = "1";
+  if (mode) process.env.CODEX_CHATGPT_WEB_BROWSER_DIAGNOSTICS = mode;
   else delete process.env.CODEX_CHATGPT_WEB_BROWSER_DIAGNOSTICS;
   let screenshots = 0;
+  let diagnosticProbes = 0;
   const page = {
     screenshot: async () => { screenshots += 1; return Buffer.from("diagnostic screenshot fixture"); },
-    evaluate: async () => ({
-      url: "https://chatgpt.com/c/private-conversation",
-      title: "private task title",
-      viewport: { width: 800, height: 600 },
-      surfaceId: null,
-      bodyTextChars: 0,
-      composer: { visibleCount: 1, textChars: [6], selectedConnectors: [] },
-      effortControls: [],
-      effortItems: [],
-      menus: [],
-      connectorRows: [],
-      overlays: [],
-      turns: { user: 0, assistant: [] },
-    }),
+    locator: () => ({ evaluateAll: async () => { ++diagnosticProbes; return []; } }),
+    evaluate: async () => {
+      ++diagnosticProbes;
+      return {
+        url: "https://chatgpt.com/c/private-conversation",
+        title: "private task title",
+        viewport: { width: 800, height: 600 },
+        surfaceId: null,
+        bodyTextChars: 0,
+        composer: { visibleCount: 1, textChars: [6], selectedConnectors: [] },
+        effortControls: [],
+        effortItems: [],
+        menus: [],
+        connectorRows: [],
+        overlays: [],
+        turns: { user: 0, assistant: [] },
+      };
+    },
   };
   const failure = new Error("connector proof failed");
   const verifyConnectorExclusive = (ChatGptBrowserWorker.prototype as unknown as {
@@ -1787,7 +1806,8 @@ for (const captureScreenshots of [false, true]) test(`connector failure persists
     expect(traceDirectory).toStartWith("verify_contract_trace-");
     const files = readdirSync(join(diagnosticsRoot, traceDirectory!));
     expect(JSON.parse(readFileSync(join(diagnosticsRoot, traceDirectory!, ".trace-state"), "utf8")).status).toBe("failed");
-    expect(screenshots).toBe(captureScreenshots ? 4 : 0);
+    expect(screenshots).toBe(mode === "1" ? 4 : 0);
+    expect(diagnosticProbes).toBe(mode ? 16 : 4);
     expect(files.filter(name => name.endsWith(".png"))).toHaveLength(screenshots);
     const checkpoints = files
       .filter(name => name.endsWith(".json"))
@@ -1799,6 +1819,7 @@ for (const captureScreenshots of [false, true]) test(`connector failure persists
       "connector-mention-triggered",
       "connector-verification-failed",
     ]);
+    expect(checkpoints[0].state !== undefined).toBe(Boolean(mode));
     expect(checkpoints.at(-1)).toMatchObject({
       traceId: "verify_contract_trace",
       error: "connector proof failed",
@@ -1873,6 +1894,8 @@ test("capability inspection records open slider state in safe logs before Escape
   };
   const slider = {
     waitFor: async () => {},
+    isVisible: async () => pickerOpen,
+    count: async () => 1,
   };
   const sliderContainer = {
     filter() { return this; },
@@ -1892,7 +1915,7 @@ test("capability inspection records open slider state in safe logs before Escape
       return read(document.querySelector("[data-model-reasoning-effort-slider]")!);
     },
   };
-  const ownedMenu = { isVisible: async () => pickerOpen, locator: () => ({ waitFor: () => new Promise<void>(() => {}) }) };
+  const ownedMenu = { isVisible: async () => pickerOpen, locator: () => ({ waitFor: () => new Promise<void>(() => {}), isVisible: async () => false, getByRole: () => ({ count: async () => 0 }) }) };
   const hiddenSurface = {
     filter() { return this; },
     last() { return this; },
@@ -1914,7 +1937,8 @@ test("capability inspection records open slider state in safe logs before Escape
   const composer = {
     filter() { return this; },
     count: async () => 1,
-    locator: () => ({ count: async () => 1, locator: () => control }),
+    isVisible: async () => pickerOpen,
+    locator: () => ({ count: async () => 1, locator: () => control, isVisible: async () => pickerOpen }),
   };
   const page = {
     url: () => "https://chatgpt.com/",
@@ -1930,6 +1954,9 @@ test("capability inspection records open slider state in safe logs before Escape
       },
     },
     evaluate: async (_fn: unknown, arg?: unknown) => {
+      if (typeof arg === "string" && arg.includes("effort")) {
+        return { min: "0", max: "2", value: "0", locks: [null, "false", "false"] };
+      }
       if (arg && typeof arg === "object" && "effortSliderContainerSelector" in arg) {
         return {
           location: { origin: "https://chatgpt.com", pathSegments: 0, temporaryChat: false },
@@ -1945,6 +1972,10 @@ test("capability inspection records open slider state in safe logs before Escape
                 ticks: [{ locked: null }, { locked: null }, { locked: null }],
               }]
             : [],
+          min: "0",
+          max: "2",
+          value: "0",
+          locks: ["false", "true", "false"],
         };
       }
       if (arg && typeof arg === "object" && "sampleFrames" in arg) {
@@ -2059,6 +2090,8 @@ test("connector catalog refresh stays fail-closed for absent, legacy, and exact 
         }),
         connectorIsSelected: async () => false,
         clearChatGptComposerState: async () => {},
+        clearComposerViaKeyboard: async () => {},
+        focusComposer: async () => {},
         connectorMentionRowTitles: async () => visibleRows,
         connectorMentionFailure: async (_rows: unknown, attempts: number) => (
           visibleRows.length === 0
@@ -2168,16 +2201,31 @@ test("tool-capable prompts use the shared Playwright connector selection before 
   }).insertPromptText;
 
   let activeComposerCalls = 0;
+  const getActiveComposer = async () => {
+    activeComposerCalls += 1;
+    return selected ? selectedComposer : initialComposer;
+  };
   await attachPrompt.call({
     config: { appName: "Codex Native2" },
     selectConnector,
     insertPromptText,
     connectorIsSelected: async () => selected,
     selectedConnectorControl: () => selectedConnector,
-    activeComposer: async () => {
-      activeComposerCalls += 1;
-      return selected ? selectedComposer : initialComposer;
+    clearComposerViaKeyboard: async (_page: unknown, signal?: AbortSignal) => {
+      const composer = await getActiveComposer();
+      if ("fill" in composer) await composer.fill("", { signal });
+      else await composer.focus({ signal });
     },
+    focusComposer: async (_page: unknown, signal?: AbortSignal) => {
+      const composer = await getActiveComposer();
+      await composer.focus({ signal });
+    },
+    clearChatGptComposerState: async (_page: unknown, signal?: AbortSignal) => {
+      const composer = await getActiveComposer();
+      if ("fill" in composer) await composer.fill("", { signal });
+      else await composer.focus({ signal });
+    },
+    activeComposer: getActiveComposer,
     assertPromptAttached: async () => { calls.push(["assertPrompt"]); },
   }, page, "context", true, undefined, controller.signal);
 
@@ -2230,6 +2278,13 @@ test("an aborted real connector selection clears the typed mention before return
   const page = {
     url: () => "https://chatgpt.com/",
     getByText: () => ({ exactConnectorLabel: true }),
+    keyboard: {
+      press: async (key: string) => {
+        if (key === "Escape") calls.push("escape");
+        else await composer.press(key);
+      },
+    },
+    evaluate: async () => composer.evaluate(),
     locator: (selector: string) => {
       if (selector === "body") return {
         press: async () => { calls.push("escape"); },
@@ -2248,13 +2303,34 @@ test("an aborted real connector selection clears the typed mention before return
     activeComposer: async () => composer,
     connectorIsSelected: async () => false,
     clearChatGptComposerState: prototype.clearChatGptComposerState,
+    clearComposerViaKeyboard: async (_page: unknown, signal?: AbortSignal) => {
+      await composer.focus();
+      await composer.press(CHATGPT_COMPOSER_SELECT_ALL_KEY);
+      await composer.press("Backspace");
+      await composer.evaluate();
+    },
+    focusComposer: async () => { calls.push("focus"); },
   }, page, undefined, false, { triggerAttempts: 0 }, controller.signal);
 
   await expect(selection).rejects.toMatchObject({ name: "AbortError" });
   expect(composerText).toBe("");
   expect(calls).toEqual([
-    "fill", "fill", "focus", "type", "selection-wait", "escape", "focus",
-    "cleanup-select-all", "cleanup-backspace", "cleanup-read",
+    "focus",
+    "cleanup-select-all",
+    "cleanup-backspace",
+    "cleanup-read",
+    "focus",
+    "cleanup-select-all",
+    "cleanup-backspace",
+    "cleanup-read",
+    "focus",
+    "type",
+    "selection-wait",
+    "escape",
+    "focus",
+    "cleanup-select-all",
+    "cleanup-backspace",
+    "cleanup-read",
   ]);
   await new Promise(resolve => setTimeout(resolve, 20));
   expect(composerText).toBe("");
@@ -2282,7 +2358,21 @@ test("connector cleanup uses native editor deletion when contenteditable fill wo
   await clearChatGptComposerState.call({
     activeComposer: async () => composer,
     connectorIsSelected: async () => false,
+    focusComposer: async () => {},
+    clearComposerViaKeyboard: async () => {
+      await composer.focus();
+      await composer.press(CHATGPT_COMPOSER_SELECT_ALL_KEY);
+      await composer.press("Backspace");
+      await composer.evaluate();
+    },
   }, {
+    keyboard: {
+      press: async (key: string) => {
+        if (key === "Escape") expect(key).toBe("Escape");
+        else await composer.press(key);
+      },
+    },
+    evaluate: async () => composer.evaluate(),
     locator: (selector: string) => {
       expect(selector).toBe("body");
       return { press: async (key: string) => { expect(key).toBe("Escape"); } };
@@ -2327,6 +2417,13 @@ test("an abort after connector activation removes the selected pill before retur
   const page = {
     url: () => "https://chatgpt.com/",
     getByText: () => ({ exactConnectorLabel: true }),
+    keyboard: {
+      press: async (key: string) => {
+        if (key === "Escape") {}
+        else await composer.press(key);
+      },
+    },
+    evaluate: async () => composer.evaluate(),
     locator: (selector: string) => selector === "body"
       ? { press: async () => {} }
       : menuRows,
@@ -2341,6 +2438,13 @@ test("an abort after connector activation removes the selected pill before retur
     activeComposer: async () => composer,
     connectorIsSelected: async () => connectorSelected,
     clearChatGptComposerState: prototype.clearChatGptComposerState,
+    clearComposerViaKeyboard: async (_page: unknown, signal?: AbortSignal) => {
+      await composer.focus();
+      await composer.press(CHATGPT_COMPOSER_SELECT_ALL_KEY);
+      await composer.press("Backspace");
+      await composer.evaluate();
+    },
+    focusComposer: async () => {},
   }, page, async (checkpoint: string) => {
     if (checkpoint === "connector-choice-activated") controller.abort();
   }, false, { triggerAttempts: 0 }, controller.signal);
@@ -2379,6 +2483,8 @@ test("an abort while inserting a connector prompt clears the selected pill and p
       throw new DOMException("prompt insertion aborted", "AbortError");
     },
     assertPromptAttached: async () => { throw new Error("attachment assertion must not run"); },
+    focusComposer: async () => {},
+    clearComposerViaKeyboard: async () => {},
     clearChatGptComposerState: async () => {
       await Bun.sleep(10);
       composerText = "";
@@ -2413,6 +2519,8 @@ test("each new tool prompt verifies its connector after the previous Send cleare
       prompts.push(text.trim());
     },
     assertPromptAttached: async () => {},
+    focusComposer: async () => {},
+    clearComposerViaKeyboard: async () => {},
     clearChatGptComposerState: async () => { selected = false; },
   };
   const page = dialogPage("").page;
@@ -2692,7 +2800,10 @@ test("Think attachment preserves the plugin on first and follow-up messages and 
       activeComposer: async () => ui.composer,
       selectConnector: async () => { connectorSelections += 1; ui.state.connectors = ["Codex Native2"]; return ui.composer; },
       insertPromptText: async () => { submitted.push(ui.state.pressed); },
-      assertPromptAttached: async () => {}, clearChatGptComposerState: async () => { ui.state.draft = ""; ui.state.connectors = []; },
+      assertPromptAttached: async () => {},
+      focusComposer: async () => {},
+      clearComposerViaKeyboard: async () => {},
+      clearChatGptComposerState: async () => { ui.state.draft = ""; ui.state.connectors = []; },
     };
     await attach.call(worker, ui.page, "requested task", localTools, undefined, undefined, false, undefined, true);
     expect(submitted).toEqual([true]);
@@ -2739,6 +2850,7 @@ test("Think attachment enables Think after plugin selection resets it, on every 
     selectConnector: async () => { ui.state.pressed = false; ui.state.connectors = ["Codex Native2"]; return ui.composer; },
     insertPromptText: async () => { insertions.push({ pressed: ui.state.pressed, connectors: [...ui.state.connectors] }); },
     assertPromptAttached: async () => {},
+    focusComposer: async () => {},
     clearChatGptComposerState: async () => { cleanup += 1; ui.state.draft = ""; ui.state.connectors = []; },
   };
   const attach = (ChatGptBrowserWorker.prototype as unknown as { attachPrompt: (...args: unknown[]) => Promise<void> }).attachPrompt;
@@ -2926,7 +3038,7 @@ test("the known terminal ChatGPT error alert returns a structured retryable fail
 
 test("only a size rejection of the current owned browser submission is non-retryable", async () => {
   const frame = {};
-  const page = Object.assign(new EventEmitter(), { mainFrame: () => frame });
+  const page = Object.assign(new EventEmitter(), { mainFrame: () => frame, evaluate: async () => {} });
   const rejected: unknown[] = [];
   const observer = new ChatGptSubmissionRejectionObserver(error => rejected.push(error));
   const makeRequest = (url = "https://chatgpt.com/backend-api/f/conversation", owner = frame) => ({
@@ -2979,7 +3091,7 @@ test("only a size rejection of the current owned browser submission is non-retry
 
 test("completed SSE size errors reject only their current submission, not model text or stale streams", async () => {
   const frame = {};
-  const page = Object.assign(new EventEmitter(), { mainFrame: () => frame });
+  const page = Object.assign(new EventEmitter(), { mainFrame: () => frame, evaluate: async () => {} });
   const rejected: unknown[] = [];
   const observer = new ChatGptSubmissionRejectionObserver(error => rejected.push(error));
   const error = { error: "Localized service error", error_code: "input_too_large", error_reason: "last_user_message" };
@@ -4202,6 +4314,27 @@ test("clearing the missing-response window preserves whether a response was ever
   expect(tracker.update(absent, 6_000)).toContain("response DOM disappeared");
 });
 
+test("re-observing a completed reply restarts only the empty-answer grace", () => {
+  const empty = {
+    responsePresent: true,
+    running: false,
+    currentText: "",
+    completionActionVisible: true,
+  };
+  const tracker = new ChatGptTurnDomHealthTracker(1_000, 500, 750);
+  expect(tracker.update(empty, 0)).toBeUndefined();
+  expect(tracker.update(empty, 500)).toContain("completed without a final answer");
+  tracker.restartEmptyCompletionGrace();
+  expect(tracker.update(empty, 750)).toBeUndefined();
+  expect(tracker.update(empty, 1_249)).toBeUndefined();
+  expect(tracker.update(empty, 1_250)).toContain("completed without a final answer");
+
+  const missing = { ...empty, responsePresent: false, completionActionVisible: false };
+  expect(tracker.update(missing, 1_500)).toBeUndefined();
+  tracker.restartEmptyCompletionGrace();
+  expect(tracker.update(missing, 2_500)).toContain("response DOM disappeared");
+});
+
 test("the launcher helper transport carries MCP progress into the out-of-process browser worker", () => {
   const client = readFileSync("src/adapters/chatgpt-web/launcher-helper-client.ts", "utf8");
   const helper = readFileSync("src/adapters/chatgpt-web/browser-helper-main.ts", "utf8");
@@ -4361,6 +4494,7 @@ test("the daemon prefers the browser helper that shipped beside its own entrypoi
 
 test("multipart observation surfaces Stopped thinking on its first observation even with live MCP work", async () => {
   const absent = { last() { return this; }, filter() { return this; }, isVisible: async () => false,
+    evaluate: async () => false,
     evaluateAll: async () => false,
     getByText() { return this; }, getByTestId() { return this; } };
   const page = { isClosed: () => false, locator: () => absent };

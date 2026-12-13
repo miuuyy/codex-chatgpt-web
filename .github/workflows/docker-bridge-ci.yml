@@ -1,0 +1,89 @@
+name: Docker bridge CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-bridge-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.0
+      - run: bun install --frozen-lockfile
+      - run: bun run check-version
+      - run: bun run typecheck
+      - run: bun test tests/docker-gateway.test.ts tests/chat-completions-compat.test.ts tests/tailscale-serve.test.ts
+      - run: docker build --tag chatgpt-web-bridge:ci .
+      - name: Exercise legacy VNC credentials using an offline login fixture
+        timeout-minutes: 3
+        run: sh deploy/legacy-vnc-smoke.sh chatgpt-web-bridge:ci
+      - name: Start Chromium in the unprivileged container
+        timeout-minutes: 3
+        run: |
+          docker run --rm --init --network none --cap-drop ALL --security-opt no-new-privileges:true \
+            --shm-size 1g --env DEBUG=pw:browser --entrypoint xvfb-run chatgpt-web-bridge:ci \
+            -a bun /app/deploy/docker-smoke.ts
+      - name: Test operator console using an isolated Docker peer and local fixture
+        timeout-minutes: 3
+        run: sh deploy/operator-smoke.sh chatgpt-web-bridge:ci
+
+  linux-and-policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.0
+      - run: bun install --frozen-lockfile
+      # The bridge suite imports the Electron host in its ownership fixtures.
+      - run: bun install --frozen-lockfile
+        working-directory: launcher
+      - name: Run the Linux bridge test suite
+        run: bun run test
+      - name: Exercise the image release policy with offline fixtures
+        run: node --test .github/scripts/verify-stable-release.test.mjs
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.26.x"
+          cache: false
+      - name: Lint GitHub Actions
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.8 -config-file .github/actionlint.yaml .github/workflows/*.yml
+
+  publish:
+    needs: [verify, linux-and-policy]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build and push image
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          printf '%s' "${GITHUB_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker build --pull --platform linux/amd64 \
+            --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --tag "${image}:${GITHUB_SHA}" \
+            --tag "${image}:main" .
+          docker push "${image}:${GITHUB_SHA}"
+          docker push "${image}:main"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

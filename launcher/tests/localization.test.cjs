@@ -8,7 +8,7 @@ const launcherRoot = path.resolve(__dirname, "..");
 const repositoryRoot = path.resolve(launcherRoot, "..");
 const read = (...parts) => fs.readFileSync(path.join(repositoryRoot, ...parts), "utf8");
 
-const englishReadme = read("README.md");
+const forkReadme = read("README.md");
 const chineseReadme = read("README.zh-CN.md");
 const japaneseReadme = read("README.ja.md");
 const koreanReadme = read("README.ko.md");
@@ -39,10 +39,22 @@ function linkTargets(source) {
   return [...new Set([...markdown, ...html])].sort();
 }
 
-test("localized READMEs preserve every command block and link target from English", () => {
-  for (const source of [chineseReadme, japaneseReadme, koreanReadme]) {
-    assert.deepEqual(commandFences(source), commandFences(englishReadme));
-    assert.deepEqual(linkTargets(source), linkTargets(englishReadme));
+test("upstream launcher READMEs preserve the same command blocks and link targets", () => {
+  // The fork's root README documents Unraid, not the upstream desktop launcher.
+  for (const [filename, source] of [
+    ["README.ja.md", japaneseReadme],
+    ["README.ko.md", koreanReadme],
+  ]) {
+    assert.deepEqual(commandFences(source), commandFences(chineseReadme), `${filename}: command blocks differ from README.zh-CN.md`);
+    assert.deepEqual(linkTargets(source), linkTargets(chineseReadme), `${filename}: link targets differ from README.zh-CN.md`);
+  }
+});
+
+test("the fork README links to existing repository files", () => {
+  for (const target of linkTargets(forkReadme)) {
+    if (/^(?:[a-z][a-z\d+.-]*:|\/|#)/i.test(target)) continue;
+    const file = decodeURIComponent(target.split(/[?#]/, 1)[0]);
+    assert.ok(fs.existsSync(path.resolve(repositoryRoot, file)), `README.md: missing link target ${target}`);
   }
 });
 

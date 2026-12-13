@@ -7,6 +7,8 @@ export interface CodexParsedRequest {
   _rawBody?: unknown;
   /** Set only by the trusted Web route, never parsed from caller-supplied model metadata. */
   _chatgptModelFamily?: "5.6" | "6" | "6.2";
+  /** Trusted internal origin set only by the Chat Completions compatibility route. */
+  _clientChatCompletions?: true;
   /** Number of leading raw input items restored from local previous_response_id state. */
   _replayPrefixLen?: number;
   /**
@@ -269,7 +271,17 @@ export interface CodexProviderConfig {
     /** Whether ChatGPT DOM interaction is automatic or explicitly driven by the user. */
     browserInteractionMode?: "automatic" | "manual";
     /** Explicit browser owner. Launcher mode attaches to the embedded Electron ChatGPT surface. */
-    browserHost?: "managed-chrome" | "launcher";
+    browserHost?: "managed-chrome" | "launcher" | "camofox";
+    /** camofox-browser REST endpoint used by the camofox browser host. */
+    camofoxUrl?: string;
+    /** camofox-browser API key (sent as Bearer when set). */
+    camofoxApiKey?: string;
+    /** camofox-browser user/session id that owns the persistent profile. */
+    camofoxUserId?: string;
+    /** camofox-browser tab group/session key within that user. */
+    camofoxSessionKey?: string;
+    /** Seed the camofox profile from the Playwright checkpoint when it has no ChatGPT cookie. */
+    camofoxSeedStorageState?: boolean;
     /** Owner-only descriptor containing the launcher's loopback CDP and control endpoints. */
     browserHostDescriptorPath?: string;
     /** Explicit browser-helper bundle. DEV builds current source; the launcher still supplies Electron-as-Node. */

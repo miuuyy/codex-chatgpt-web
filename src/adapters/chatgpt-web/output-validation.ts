@@ -14,6 +14,12 @@ function validationError(message: string): ChatGptWebAdapterError {
   });
 }
 
+/** The Web renderer can wrap the whole reply in one code block. Never extract JSON from prose. */
+export function unwrapClientToolReply(answer: string): string {
+  const match = /^\s*```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]*\s*$/i.exec(answer);
+  return match ? match[1]! : answer;
+}
+
 export function createChatGptStructuredOutputValidator(
   format: CodexJsonSchemaOutputFormat | undefined,
 ): ChatGptStructuredOutputValidator | undefined {

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   browserLoginStateExists,
+  camofoxLoginStateExists,
   captureSystemBrowserLogin,
   loginToChatGpt,
   loginVerificationMarkerPath,
@@ -43,6 +44,27 @@ test("login starts with normal Chrome and captures state in a headed Keychain-aw
   }
 });
 
+test("camofox login state reads the session cookie jar", async () => {
+  const originalFetch = globalThis.fetch;
+  const config = defaultConfig("browser-only");
+  config.browserHost = "camofox";
+  config.camofoxUrl = "http://camofox.test";
+  config.camofoxUserId = "user";
+  config.storageStatePath = join(tmpdir(), "camofox-storage.json");
+  const respond = (cookies: Array<{ name: string; value: string; domain: string; path: string }>) => new Response(
+    JSON.stringify({ cookies, origins: [] }),
+    { status: 200, headers: { "content-type": "application/json" } },
+  );
+  try {
+    globalThis.fetch = (async () => respond([{ name: "session", value: "x", domain: "chatgpt.com", path: "/" }])) as unknown as typeof fetch;
+    expect(await camofoxLoginStateExists(config)).toBe(true);
+    globalThis.fetch = (async () => respond([{ name: "session", value: "x", domain: "example.com", path: "/" }])) as unknown as typeof fetch;
+    expect(await camofoxLoginStateExists(config)).toBe(false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("passkey login authenticates in normal Chrome before isolated offline pipe capture", async () => {
   if (process.platform !== "darwin") return;
   const root = mkdtempSync(join(tmpdir(), "codex-chatgpt-web-passkey-login-"));
@@ -55,8 +77,10 @@ test("passkey login authenticates in normal Chrome before isolated offline pipe 
     "case \"$*\" in",
     "  *--remote-debugging-pipe*) exit 0 ;;",
     "esac",
-    "printf '%s\\n' \"$$\" > \"$CODEX_LOGIN_PID_LOG\"",
+    // A complete PID file means it is already safe for the test to send SIGHUP.
     "trap 'exit 0' TERM INT HUP",
+    "printf '%s\\n' \"$$\" > \"$CODEX_LOGIN_PID_LOG.tmp\"",
+    "mv \"$CODEX_LOGIN_PID_LOG.tmp\" \"$CODEX_LOGIN_PID_LOG\"",
     "while :; do sleep 1; done",
     "",
   ].join("\n"), { mode: 0o700 });
@@ -160,8 +184,10 @@ test("passkey login trusts a clean Chrome exit even when the quit request fails"
     "case \"$*\" in",
     "  *--remote-debugging-pipe*) exit 0 ;;",
     "esac",
-    "printf '%s\\n' \"$$\" > \"$CODEX_LOGIN_PID_LOG\"",
+    // A complete PID file means it is already safe for the test to send SIGHUP.
     "trap 'exit 0' HUP",
+    "printf '%s\\n' \"$$\" > \"$CODEX_LOGIN_PID_LOG.tmp\"",
+    "mv \"$CODEX_LOGIN_PID_LOG.tmp\" \"$CODEX_LOGIN_PID_LOG\"",
     "while :; do sleep 1; done",
     "",
   ].join("\n"), { mode: 0o700 });
@@ -250,6 +276,39 @@ test("passkey login ignores a Continue that arrives after the sign-in deadline",
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("an in-flight macOS quit probe preserves the reason ownership ended", async () => {
+  const ownership = new AbortController();
+  const reason = new Error("Chrome exited");
+  let probes = 0;
+  const outcome = quitMacApplication(process.pid, process.execPath, ownership.signal, 10_000,
+    async (_script, signal) => {
+      probes += 1;
+      expect(signal).toBe(ownership.signal);
+      ownership.abort(reason);
+      throw new DOMException("The operation was aborted", "AbortError");
+    });
+  await expect(outcome).rejects.toBe(reason);
+  expect(probes).toBe(1);
+});
+
+test("the macOS quit probe does not report success after losing ownership", async () => {
+  const ownership = new AbortController();
+  const reason = new Error("Chrome exited");
+  const outcome = quitMacApplication(process.pid, process.execPath, ownership.signal, 10_000,
+    async () => {
+      ownership.abort(reason);
+      return { stdout: "requested" };
+    });
+  await expect(outcome).rejects.toBe(reason);
+});
+
+test("the macOS quit probe preserves native failures when ownership is unchanged", async () => {
+  const reason = new Error("osascript failed");
+  const outcome = quitMacApplication(process.pid, process.execPath, new AbortController().signal, 10_000,
+    async () => { throw reason; });
+  await expect(outcome).rejects.toBe(reason);
 });
 
 test("macOS quit request stops retrying once ownership of the process ends", async () => {

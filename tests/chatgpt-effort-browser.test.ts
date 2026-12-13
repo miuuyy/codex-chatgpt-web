@@ -442,3 +442,42 @@ test.skipIf(!process.env.CHATGPT_DOM_TEST_BROWSER)("the three-family limited Plu
     await worker.assertSelectedEffort(page, selected);
   } finally { await browser.close(); }
 }, 15_000);
+
+test.skipIf(!process.env.CHATGPT_DOM_TEST_BROWSER)("dismisses only the known homepage notice before retrying the picker", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHATGPT_DOM_TEST_BROWSER, headless: true });
+  try {
+    const page = await browser.newPage();
+    for (const known of [true, false]) {
+      await page.setContent(`
+        <button id="trigger" aria-haspopup="menu" aria-expanded="false" aria-controls="owned">Select model</button>
+        <div id="owned" role="menu" hidden><div role="menuitemradio">High</div></div>
+        <div id="overlay" data-state="open" aria-hidden="true"
+          class="codex-dialog-overlay ${known ? "beacon-modal-health_homepage_modal" : "sensitive-dialog"}"
+          style="position:fixed;inset:0;z-index:50"></div>
+        <script>
+          window.escapes = 0;
+          window.clicks = 0;
+          document.addEventListener("keydown", event => {
+            if (event.key !== "Escape") return;
+            window.escapes++;
+            document.getElementById("overlay").remove();
+          });
+          document.getElementById("trigger").addEventListener("click", event => {
+            window.clicks++;
+            event.currentTarget.setAttribute("aria-expanded", "true");
+            document.getElementById("owned").hidden = false;
+          });
+        </script>`);
+      const attempt = activateChatGptEffortMenu(page, page.locator("#trigger"), { settleMs: 800 });
+      if (known) {
+        expect((await attempt).method).toBe("click");
+        expect(await page.evaluate(() => Reflect.get(window, "clicks"))).toBe(1);
+        expect(await page.evaluate(() => Reflect.get(window, "escapes"))).toBe(1);
+      } else {
+        await expect(attempt).rejects.toThrow();
+        expect(await page.evaluate(() => Reflect.get(window, "escapes"))).toBe(0);
+        expect(await page.evaluate(() => Reflect.get(window, "clicks"))).toBe(0);
+      }
+    }
+  } finally { await browser.close(); }
+}, 15_000);
