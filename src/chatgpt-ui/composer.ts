@@ -7,6 +7,8 @@ export const CHATGPT_COMPOSER_VARIANTS = {
   lexical: '[data-testid="prompt-textarea"], #prompt-textarea, [contenteditable="true"][data-lexical-editor="true"]',
   // 2026-09-25 (2933410): markdown editor owned by the composer form.
   markdown: 'form[data-chatgpt-composer] [data-composer-markdown][contenteditable="true"][role="textbox"]',
+  // 2026-12-12: current composer is a native textarea labeled Ask ChatGPT.
+  nativeTextarea: 'textarea[aria-label="Ask ChatGPT"], textarea[placeholder="Ask ChatGPT"]',
 } as const;
 export const CHATGPT_COMPOSER_SELECTOR = Object.values(CHATGPT_COMPOSER_VARIANTS).join(", ");
 /** Resolve only inside the verified composer's form; multiple submitters are an error. */

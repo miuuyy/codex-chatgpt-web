@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import type { Locator, Page } from "playwright-core";
-import { parseChatGptModelAnnouncement, readChatGptModelAnnouncements } from "../../chatgpt-ui/model-picker";
+import {
+  CHATGPT_ACTIVE_EFFORT_SLIDER_SELECTOR,
+  parseChatGptModelAnnouncement,
+  readChatGptModelAnnouncements,
+} from "../../chatgpt-ui/model-picker";
 
 export type ChatGptLimitsPlan = "pro_100" | "pro_200" | "unsupported";
 export type ChatGptUsageModel = "gpt-6-pro" | "gpt-5.6-pro" | "pro-unknown" | "other";
@@ -71,9 +75,14 @@ export async function detectChatGptLimitsPlan(page: Page): Promise<{ accountKey:
 }
 
 /** Read the selected family from the slider announcement and its active picker header. */
-export async function readChatGptUsageModel(slider: Locator, isPro: boolean): Promise<ChatGptUsageModel> {
+export async function readChatGptUsageModel(
+  slider: Locator,
+  isPro: boolean,
+  page?: Page,
+  selector?: string,
+): Promise<ChatGptUsageModel> {
   if (!isPro) return "other";
-  const announcements = await readChatGptModelAnnouncements(slider);
+  const announcements = await readChatGptModelAnnouncements(slider, page, selector);
   return chatGptUsageModelFromAnnouncements(announcements);
 }
 
