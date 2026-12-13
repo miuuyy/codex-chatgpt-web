@@ -561,6 +561,7 @@ export class CamofoxLocator {
         console.error("[shim focusPath failed]", {
           path,
           error: error instanceof Error ? error.message : String(error),
+          stack: error instanceof Error ? error.stack : undefined,
         });
         throw error;
       }

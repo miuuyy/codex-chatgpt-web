@@ -8,7 +8,7 @@ launcher-owned codex-chatgpt-web daemon
   ├─ official /models passthrough + fixed ChatGPT Web models
   ├─ native Responses passthrough or ChatGPT Responses/SSE bridge
   ├─ authenticated native Search and Image Gen request forwarding
-  ├─ ChatGPT browser worker (up to five task-bound Electron tabs)
+  ├─ ChatGPT browser worker (up to five task-bound Electron or CamoFox tabs)
   ├─ capability broker (full mode only)
   └─ stdio MCP server
             ▲
@@ -113,6 +113,9 @@ state between tabs. Tabs share only the local login
 partition and keep independent documents and lifecycles. Closing a running tab destroys its page
 and terminates that browser turn. A sixth concurrent turn fails explicitly; the cap avoids excessive
 parallel traffic that could trigger account abuse controls.
+
+Managed CamoFox deployments lease tabs from CamoFox instead of the desktop launcher;
+the same browser worker, model/effort policy, and five-turn cap apply.
 
 Browser submission and response binding use ChatGPT's logical `data-turn-id`, not the
 `conversation-turn-N` display index, which can change during rendering. The submission baseline

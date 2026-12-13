@@ -37,7 +37,7 @@ const NAMED_GPT6_ROWS = { sol: /^GPT[-\s]?6\s+Sol$/i, astra: /^GPT[-\s]?6\s+Astr
 // 2026-11-23: Chat tab exposes "Latest" (6.2 Sol + 6 Pro) alongside an explicit "6" row.
 // Prefer explicit version rows before falling back to Latest so Latest and 6 never collide.
 const EXPLICIT_GPT6_ROW = /^(?:GPT[-\s]?)?6(?:\s+Astra)?(?:\s+Pro)?$/i;
-const EXPLICIT_GPT62_ROW = /^(?:GPT[-\s]?)?6\.2(?:\s+Sol)?$/i;
+export const EXPLICIT_GPT62_ROW = /^(?:GPT[-\s]?)?6\.2(?:\s+Sol)?$/i;
 // 2026-10-08 (388fca5), localized in 6.1.13: one row controls the latest family.
 // A match here is only a UI target. The caller still verifies version/name/effort.
 const LATEST_ROW = /^(?:Latest|最新|최신)$/i;
@@ -62,6 +62,29 @@ export function chatGptExplicitGpt62ModelOption(menu: Locator): Locator {
   return menu.getByRole("menuitemradio", {
     name: EXPLICIT_GPT62_ROW, exact: true, includeHidden: true,
   });
+}
+
+export async function readChatGptExplicitGpt62State(
+  page: Page,
+  selector: string,
+  nameSource: string,
+): Promise<{ count: number; checked: boolean; soleChecked: boolean }> {
+  return page.evaluate(({ selector, nameSource }) => {
+    const container = document.querySelector(selector);
+    const menu = container?.closest('[role="menu"]') ?? container?.parentElement?.closest('[role="menu"]');
+    const rows = Array.from(menu?.querySelectorAll('[role="menuitemradio"]') ?? []);
+    const explicit = rows.filter(row => {
+      const candidates = [row.getAttribute("aria-label"), (row.textContent ?? "").replace(/\s+/g, " ").trim()]
+        .filter((text): text is string => Boolean(text));
+      return candidates.some(text => new RegExp(nameSource, "i").test(text));
+    });
+    const checked = explicit.find(row => row.getAttribute("aria-checked") === "true");
+    return {
+      count: explicit.length,
+      checked: checked !== undefined,
+      soleChecked: checked?.parentElement?.querySelectorAll(':scope > [role="menuitemradio"][aria-checked="true"]').length === 1,
+    };
+  }, { selector, nameSource });
 }
 
 export async function chatGptModelOption(menu: Locator, requested: {
@@ -161,7 +184,49 @@ export function parseChatGptModelAnnouncement(text: string): {
 }
 
 /** Read model evidence only from the slider's own active picker. */
-export async function readChatGptModelAnnouncements(slider: Locator): Promise<string[]> {
+export async function readChatGptModelAnnouncements(
+  slider: Locator,
+  page?: Page,
+  selector?: string,
+): Promise<string[]> {
+  if (page && selector) {
+    return page.evaluate((selector) => {
+      const container = document.querySelector(selector);
+      const element = container?.querySelector('[role="slider"]');
+      if (!(element instanceof HTMLElement)) return [];
+      const doc = element.ownerDocument;
+      const descriptions = (element.closest('[role="menuitem"]')?.getAttribute("aria-describedby") ?? "")
+        .split(/\s+/).filter(Boolean).map(id => doc.getElementById(id)?.textContent ?? "");
+      // 2026-09-29 capture (tests/chatgpt-model-family-browser.test.ts): only the effort
+      // is announced ("Pro, 5 of 5"); the model
+      // version is shown in the picker header as adjacent text nodes ("6" + "Pro").
+      const menu = element.closest('[role="menu"]');
+      const rendered = (node: Element): boolean => {
+        for (let parent: Element | null = node; parent; parent = parent.parentElement) {
+          if (parent.matches('[hidden], [inert], [aria-hidden="true"]')) return false;
+          const style = getComputedStyle(parent);
+          if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return false;
+        }
+        return true;
+      };
+      const headers = [...(menu?.querySelectorAll('[data-model-picker-view-toggle="true"]') ?? [])]
+        .filter(header => header.closest('[role="menu"]') === menu && rendered(header));
+      if (headers.length > 1) throw new Error("ChatGPT model picker exposes multiple active model headers");
+      if (headers.length === 1) {
+        const content = headers[0]!.querySelector("[data-menu-row-content]") ?? headers[0]!;
+        const words: string[] = [];
+        const walker = doc.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (node.parentElement && rendered(node.parentElement)) {
+            const word = node.textContent?.trim();
+            if (word) words.push(word);
+          }
+        }
+        descriptions.push(words.join(" "));
+      }
+      return descriptions;
+    }, selector);
+  }
   return slider.evaluate(element => {
     const doc = element.ownerDocument;
     const descriptions = (element.closest('[role="menuitem"]')?.getAttribute("aria-describedby") ?? "")

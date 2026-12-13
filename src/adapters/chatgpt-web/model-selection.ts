@@ -1,13 +1,15 @@
 import {
   type ChatGptEffortActivation,
   type ChatGptEffortSliderState,
-  chatGptExplicitGpt62ModelOption,
   chatGptModelOption,
   chatGptLockedEffortPanel,
   expandChatGptOlderModelRows,
+  EXPLICIT_GPT62_ROW,
   openChatGptModelRows,
   parseChatGptEffortSliderState,
   parseChatGptModelAnnouncement,
+  CHATGPT_ACTIVE_EFFORT_SLIDER_SELECTOR,
+  readChatGptExplicitGpt62State,
   readChatGptModelAnnouncements,
 } from "../../chatgpt-ui/model-picker";
 import type { ChatGptWebAdapterEffort, ChatGptWebModelFamily } from "../../chatgpt-web-models";
@@ -153,24 +155,37 @@ export async function assertChatGptModelFamily(
 ): Promise<void> {
   const deadline = Date.now() + settleMs;
   do {
+    console.log("[assertFamily] familyOption");
     const option = await familyOption(menu, family, effort);
+    console.log("[assertFamily] optionCount", await option.count());
     const checked = await option.count() === 1 && await option.getAttribute("aria-checked") === "true";
+    console.log("[assertFamily] checked", checked);
     const state = parseChatGptEffortSliderState(
       await menu.slider.getAttribute("aria-valuemin"), await menu.slider.getAttribute("aria-valuemax"),
       await menu.slider.getAttribute("aria-valuenow"),
     );
-    const descriptions = await readChatGptModelAnnouncements(menu.slider);
+    console.log("[assertFamily] sliderState", state);
+    const descriptions = await readChatGptModelAnnouncements(menu.slider, menu.page, CHATGPT_ACTIVE_EFFORT_SLIDER_SELECTOR);
+    console.log("[assertFamily] descriptions", descriptions.length, descriptions.slice(0, 2));
     if (checked && state && state.value === state.min + effortIndex) {
-      if (chatGptModelFamilyMatches(descriptions, family, effort)) return;
+      if (chatGptModelFamilyMatches(descriptions, family, effort)) {
+        console.log("[assertFamily] matched");
+        return;
+      }
       // The split GPT-6.2 picker can announce only "High" in its slider view.
       // The explicit checked row proves the family; Latest alone never does.
       // Do not use this path for ambiguous or conflicting model/effort evidence.
       if (family === "6.2" && effort !== "max" && matchesEffortOnlyPicker(descriptions, effort, state)) {
-        const explicit = chatGptExplicitGpt62ModelOption(menu.menu);
-        if (await explicit.count() === 1 && await explicit.evaluate(row =>
-          row.getAttribute("aria-checked") === "true"
-          && row.parentElement?.querySelectorAll(':scope > [role="menuitemradio"][aria-checked="true"]').length === 1
-        )) return;
+        const explicit = await readChatGptExplicitGpt62State(
+          menu.page,
+          CHATGPT_ACTIVE_EFFORT_SLIDER_SELECTOR,
+          EXPLICIT_GPT62_ROW.source,
+        );
+        console.log("[assertFamily] explicitCount", explicit.count);
+        if (explicit.count === 1 && explicit.checked && explicit.soleChecked) {
+          console.log("[assertFamily] explicit matched");
+          return;
+        }
       }
     }
     if (Date.now() >= deadline) break;

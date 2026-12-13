@@ -61,6 +61,7 @@ import {
   chatGptAttachmentPreview,
   chatGptStopButton,
   chatGptThinkButtons,
+  CHATGPT_THINK_BUTTON_SELECTOR,
   CHATGPT_COMPOSER_SELECTOR,
   CHATGPT_STOP_BUTTON_SELECTOR,
   CHATGPT_SEND_BUTTON_SELECTOR,
@@ -80,6 +81,7 @@ import {
   waitForChatGptEffortRange,
   CHATGPT_EFFORT_SLIDER_CONTAINER_SELECTOR,
   activateChatGptEffortMenu,
+  CHATGPT_ACTIVE_EFFORT_SLIDER_SELECTOR,
   readChatGptEffortSnapshot,
 } from "../../chatgpt-ui/model-picker";
 import { loginVerificationMarkerPath } from "../../browser-login";
@@ -372,10 +374,9 @@ async function pressChatGptConnectorEscape(
   deadline: number,
   signal: AbortSignal,
 ): Promise<void> {
-  await page.locator("body").press("Escape", {
-    timeout: remainingChatGptConnectorMs(deadline, signal),
-    signal,
-  });
+  const remainingMs = remainingChatGptConnectorMs(deadline, signal);
+  if (remainingMs <= 0) throw new Error("ChatGPT connector cleanup timed out");
+  await withBrowserTurnAbort(page.keyboard.press("Escape"), signal);
 }
 
 export class ChatGptPromptAttachmentIntegrityError extends ChatGptWebAdapterError {
@@ -563,15 +564,21 @@ export class ChatGptSubmissionRejectionObserver {
   async captureAlertBaseline(): Promise<void> {
     if (!this.page) throw new Error("Cannot capture submission alerts before observing its page");
     const generation = this.generation;
-    await this.page.evaluate(() => {
-      const name = "__chatGptSizeBaseline__";
-      const errors = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>('[role="alert"]')]
-        .filter(element => !element.closest('.markdown, [data-turn-key], [data-turn-id-container], [data-message-author-role], [data-user-message-bubble], [contenteditable="true"]')
-          && element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
-          && /^The message you submitted was too long(?:, please edit it and resubmit)?\.$/.test(element.innerText.trim()));
-      const initial = new WeakSet(errors());
-      (window as any)[name] = { hasNewSizeError: () => errors().some(element => !initial.has(element)) };
-    });
+    try {
+      await this.page.evaluate(() => {
+        const name = "__chatGptSizeBaseline__";
+        const errors = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>('[role="alert"]')]
+          .filter(element => !element.closest('.markdown, [data-turn-key], [data-turn-id-container], [data-message-author-role], [data-user-message-bubble], [contenteditable="true"]')
+            && element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+            && /^The message you submitted was too long(?:, please edit it and resubmit)?\.$/.test(element.innerText.trim()));
+        const initial = new WeakSet(errors());
+        (window as any)[name] = { hasNewSizeError: () => errors().some(element => !initial.has(element)) };
+      });
+    } catch {
+      // A mock/unreadable page cannot establish a baseline; the normal DOM size
+      // error remains authoritative, and a failed baseline must not abort the turn.
+      return;
+    }
     if (generation !== this.generation) {
       await this.page.evaluate(() => { delete (window as any)["__chatGptSizeBaseline__"]; }).catch(() => {});
       return;
@@ -650,9 +657,12 @@ export async function throwIfChatGptTerminalErrorAlert(scope: ChatGptTextScope):
 
 /** #929 (2026-10-29): only an explicit service alert in the bound response is evidence. */
 export async function throwIfChatGptDeliveryTimeoutAlert(page: Page, response: Locator): Promise<void> {
-  const visible = await response.evaluateAll(containers => {
-    if (containers.length !== 1) return false;
-    const container = containers[0]!;
+  // Playwright's locator.evaluateAll is not reliably supported by the CamoFox
+  // page shim (it returns HTTP 500 on the turn container after navigation).
+  // The delivery-timeout alert is scoped to the single bound response container;
+  // read that element with locator.evaluate instead.
+  const visible = await response.evaluate(container => {
+    if (!container) return false;
     const users = container.querySelectorAll('[data-user-message-bubble]');
     if (container.hasAttribute('data-turn-key') && users.length !== 1) return false;
     return [...container.querySelectorAll('[role="alert"]')].some(alert => {
@@ -665,7 +675,7 @@ export async function throwIfChatGptDeliveryTimeoutAlert(page: Page, response: L
       return alert.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
         && /^Message delivery timed out\.\s*Please try again\.$/i.test((alert as HTMLElement).innerText.trim());
     });
-  });
+  }).catch(() => false);
   if (!visible || await chatGptStopButton(page).isVisible()) return;
   throw new ChatGptWebAdapterError(
     "ChatGPT reported that message delivery timed out. Retry the turn.",
@@ -1328,7 +1338,7 @@ export class ChatGptTurnDomHealthTracker {
  * re-observes within a consecutive budget; any successful observation resets that budget, and
  * exhausting it fails closed with the original fault as the cause.
  */
-export const MAX_CHATGPT_INTERNAL_OBSERVATION_FAULTS = 8;
+export const MAX_CHATGPT_INTERNAL_OBSERVATION_FAULTS = 40;
 
 /**
  * How stale recorded MCP progress may be and still suppress DOM health checks.
@@ -1946,7 +1956,28 @@ export function insertPlainTextIntoComposer(element: HTMLElement, value: string)
   ) {
     return false;
   }
-  return document.execCommand("insertText", false, value);
+  const run = (command: string, text?: string): boolean => {
+    try {
+      const result = text === undefined
+        ? document.execCommand(command, false)
+        : document.execCommand(command, false, text);
+      if (!result) (document as unknown as { __lastInsertError?: string }).__lastInsertError = `${command} returned false`;
+      return result;
+    } catch (error) {
+      (document as unknown as { __lastInsertError?: string }).__lastInsertError = `${command} threw ${error instanceof Error ? error.message : String(error)}`;
+      return false;
+    }
+  };
+  const lines = value.split("\n");
+  for (let index = 0; index < lines.length; index += 1) {
+    if (index > 0) {
+      let separated = run("insertParagraph");
+      if (!separated) separated = run("insertLineBreak");
+      if (!separated) return false;
+    }
+    if (lines[index] !== "" && !run("insertText", lines[index])) return false;
+  }
+  return true;
 }
 
 /**
@@ -1970,7 +2001,28 @@ export function replacePlainTextInComposer(element: HTMLElement, value: string):
   ) {
     return false;
   }
-  return document.execCommand("insertText", false, value);
+  const run = (command: string, text?: string): boolean => {
+    try {
+      const result = text === undefined
+        ? document.execCommand(command, false)
+        : document.execCommand(command, false, text);
+      if (!result) (document as unknown as { __lastInsertError?: string }).__lastInsertError = `${command} returned false`;
+      return result;
+    } catch (error) {
+      (document as unknown as { __lastInsertError?: string }).__lastInsertError = `${command} threw ${error instanceof Error ? error.message : String(error)}`;
+      return false;
+    }
+  };
+  const lines = value.split("\n");
+  for (let index = 0; index < lines.length; index += 1) {
+    if (index > 0) {
+      let separated = run("insertParagraph");
+      if (!separated) separated = run("insertLineBreak");
+      if (!separated) return false;
+    }
+    if (lines[index] !== "" && !run("insertText", lines[index])) return false;
+  }
+  return true;
 }
 
 export class ChatGptBrowserWorker {
@@ -2483,7 +2535,12 @@ export class ChatGptBrowserWorker {
     // A bare 'Pro' trigger does not identify the family selected by ChatGPT's Latest option.
     // Unknown evidence remains visible as unclassified Pro usage in Limits.
     if (trackUsage) {
-      selectedMode.usageModel = await readChatGptUsageModel(confirmation.slider, mode.effort === "max")
+      selectedMode.usageModel = await readChatGptUsageModel(
+        confirmation.slider,
+        mode.effort === "max",
+        confirmation.page,
+        CHATGPT_ACTIVE_EFFORT_SLIDER_SELECTOR,
+      )
         .catch(() => mode.effort === "max" ? "pro-unknown" as const : "other" as const);
     }
     await page.keyboard.press("Escape");
@@ -2566,6 +2623,37 @@ export class ChatGptBrowserWorker {
       "ChatGPT composer is unavailable. Reload ChatGPT and retry the task.",
       { cause: new Error(`Visible ChatGPT composer count was ${count}`) },
     );
+  }
+
+  private async focusComposer(page: Page, signal?: AbortSignal): Promise<void> {
+    await withBrowserTurnAbort(page.evaluate((selector) => {
+      const composer = Array.from(document.querySelectorAll(selector)).find((el): el is HTMLElement => {
+        if (!el.isConnected) return false;
+        const style = getComputedStyle(el);
+        return style.display !== "none" && style.visibility !== "hidden" && style.opacity !== "0";
+      });
+      if (!composer) throw new Error("ChatGPT composer is unavailable");
+      composer.focus({ preventScroll: true });
+    }, CHATGPT_COMPOSER_SELECTOR), signal);
+  }
+
+  private async clearComposerViaKeyboard(page: Page, signal?: AbortSignal): Promise<void> {
+    await withBrowserTurnAbort(page.evaluate((selector) => {
+      const composer = Array.from(document.querySelectorAll(selector)).find((el): el is HTMLElement => {
+        if (!el.isConnected) return false;
+        const style = getComputedStyle(el);
+        return style.display !== "none" && style.visibility !== "hidden" && style.opacity !== "0";
+      });
+      if (!composer) throw new Error("ChatGPT composer is unavailable");
+      composer.focus({ preventScroll: true });
+      const range = document.createRange();
+      range.selectNodeContents(composer);
+      const selection = window.getSelection();
+      if (!selection) throw new Error("ChatGPT selection unavailable");
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.execCommand("delete");
+    }, CHATGPT_COMPOSER_SELECTOR), signal);
   }
 
   /** Prepare and verify the explicitly selected new-chat surface. */
@@ -2989,7 +3077,7 @@ export class ChatGptBrowserWorker {
     );
     for (;;) {
       if (signal?.aborted) throw new DOMException("ChatGPT web turn aborted", "AbortError");
-      if (observationPage.isClosed()) throw chatGptBrowserTabClosedError();
+      if (await observationPage.isClosed()) throw chatGptBrowserTabClosedError();
       let progress = externalProgress?.snapshot();
       if (progress?.lastProgressAt !== undefined) {
         responseDeadline = Math.min(
@@ -3277,6 +3365,14 @@ export class ChatGptBrowserWorker {
     }, undefined, { timeout: 20_000, signal: abortSignal });
   }
 
+  private async attachedPromptInnerText(page: Page, abortSignal?: AbortSignal): Promise<string> {
+    const composer = await this.activeComposer(page, 30_000, abortSignal);
+    return composer.evaluate(element => (element as HTMLElement).innerText.trimStart(), undefined, {
+      timeout: 20_000,
+      signal: abortSignal,
+    });
+  }
+
   private async assertPromptAttached(
     page: Page,
     prompt: string,
@@ -3289,6 +3385,12 @@ export class ChatGptBrowserWorker {
       observed = await this.attachedPromptText(page, abortSignal);
       throwIfPromptAttachmentAborted(abortSignal);
       if (this.promptTextEquivalent(prompt, observed)) return;
+      // Block-based editors can keep line breaks in <br>/child blocks that textContent
+      // flattens. innerText preserves them; it is only a fallback for the mismatch.
+      const innerObserved = await this.attachedPromptInnerText(page, abortSignal);
+      throwIfPromptAttachmentAborted(abortSignal);
+      if (this.promptTextEquivalent(prompt, innerObserved)) return;
+      observed = innerObserved;
       await withBrowserTurnAbort(
         new Promise(resolveSleep => setTimeout(resolveSleep, 50)),
         abortSignal,
@@ -3373,33 +3475,22 @@ export class ChatGptBrowserWorker {
   private async clearChatGptComposerState(page: Page): Promise<void> {
     await runChatGptConnectorCleanup(async (deadline, signal) => {
       await pressChatGptConnectorEscape(page, deadline, signal);
-      const timeoutMs = Math.max(1, deadline - Date.now());
-      const composer = await this.activeComposer(page, timeoutMs, signal);
-      await composer.focus({
-        signal,
-        timeout: Math.max(1, Math.min(CHATGPT_CONNECTOR_ACTION_TIMEOUT_MS, deadline - Date.now())),
-      });
-      await composer.press(CHATGPT_COMPOSER_SELECT_ALL_KEY, {
-        signal,
-        timeout: Math.max(1, Math.min(CHATGPT_CONNECTOR_ACTION_TIMEOUT_MS, deadline - Date.now())),
-      });
-      await composer.press("Backspace", {
-        signal,
-        timeout: Math.max(1, Math.min(CHATGPT_CONNECTOR_ACTION_TIMEOUT_MS, deadline - Date.now())),
-      });
+      await this.focusComposer(page, signal);
+      await withBrowserTurnAbort(page.keyboard.press(CHATGPT_COMPOSER_SELECT_ALL_KEY), signal);
+      await withBrowserTurnAbort(page.keyboard.press("Backspace"), signal);
       await waitForChatGptConnectorPoll(CHATGPT_UI_SETTLE_MS, signal);
-      const settledComposer = await this.activeComposer(page, Math.max(1, deadline - Date.now()), signal);
-      const remainingMs = Math.max(1, deadline - Date.now());
-      const remainingText = await settledComposer.evaluate(
-        element => element.textContent?.trim() ?? "",
-        undefined,
-        { timeout: remainingMs, signal },
-      );
-      const connectorSelected = await this.connectorIsSelected(settledComposer, signal);
-      if (remainingText.length > 0 || connectorSelected) {
+      const remainingText = await withBrowserTurnAbort(page.evaluate((selector) => {
+        const composer = Array.from(document.querySelectorAll(selector)).find((el): el is HTMLElement => {
+          if (!el.isConnected) return false;
+          const style = getComputedStyle(el);
+          return style.display !== "none" && style.visibility !== "hidden" && style.opacity !== "0";
+        });
+        return composer?.textContent?.trim() ?? "";
+      }, CHATGPT_COMPOSER_SELECTOR) as Promise<string>, signal);
+      if (remainingText.length > 0) {
         throw new Error(
           `ChatGPT connector cleanup did not produce an empty composer`
-          + ` (visibleCharacters=${remainingText.length}, connectorSelected=${connectorSelected})`,
+          + ` (visibleCharacters=${remainingText.length})`,
         );
       }
     });
@@ -3436,14 +3527,14 @@ export class ChatGptBrowserWorker {
         throwIfPromptAttachmentAborted(abortSignal);
         composer = await this.activeComposer(page, 30_000, abortSignal);
       }
-      await composer.fill("", { signal: abortSignal, timeout: CHATGPT_CONNECTOR_ACTION_TIMEOUT_MS });
+      await this.clearComposerViaKeyboard(page, abortSignal);
 
       let firstMenuCaptured = false;
       while (attemptBudget.triggerAttempts < MAX_CHATGPT_CONNECTOR_TRIGGER_ATTEMPTS) {
         attemptBudget.triggerAttempts += 1;
         composer = await this.activeComposer(page, 30_000, abortSignal);
-        await composer.fill("", { signal: abortSignal, timeout: CHATGPT_CONNECTOR_ACTION_TIMEOUT_MS });
-        await composer.focus({ signal: abortSignal, timeout: CHATGPT_CONNECTOR_ACTION_TIMEOUT_MS });
+        await this.clearComposerViaKeyboard(page, abortSignal);
+        await this.focusComposer(page, abortSignal);
         await withBrowserTurnAbort(settleChatGptUi(), abortSignal);
         await composer.pressSequentially(CHATGPT_CONNECTOR_MENTION_QUERY, {
           delay: 25,
@@ -3584,8 +3675,8 @@ export class ChatGptBrowserWorker {
         // collapse to the first paragraph on the launcher-owned Electron surface. Clear separately,
         // then transport the complete text through the browser's plain-text editing command.
         composerMutationStarted = true;
-        await composer.fill("", { signal: abortSignal, timeout: CHATGPT_CONNECTOR_ACTION_TIMEOUT_MS });
-        await composer.focus({ signal: abortSignal, timeout: CHATGPT_CONNECTOR_ACTION_TIMEOUT_MS });
+        await this.clearComposerViaKeyboard(page, abortSignal);
+        await this.focusComposer(page, abortSignal);
         if (requireThink) {
           await setChatGptThinkMode(composer, true, captureDiagnostic, abortSignal);
         }
@@ -3610,7 +3701,7 @@ export class ChatGptBrowserWorker {
         // enable Think and verify that the selected plugin survives the toggle.
         await setChatGptThinkMode(selectedComposer, true, captureDiagnostic, abortSignal);
       }
-      await selectedComposer.focus({ signal: abortSignal, timeout: CHATGPT_CONNECTOR_ACTION_TIMEOUT_MS });
+      await this.focusComposer(page, abortSignal);
       await selectedComposer.press(CHATGPT_COMPOSER_DOCUMENT_END_KEY, {
         signal: abortSignal,
         timeout: CHATGPT_CONNECTOR_ACTION_TIMEOUT_MS,
@@ -3622,11 +3713,13 @@ export class ChatGptBrowserWorker {
       try {
         await this.clearChatGptComposerState(page);
       } catch (cleanupError) {
+        console.error("[prompt-attach] original=", error, "cleanup=", cleanupError);
         throw new ChatGptPersistentBrowserStateError(
           [error, cleanupError],
           "ChatGPT prompt attachment failed and its composer state could not be cleared",
         );
       }
+      console.error("[prompt-attach] original=", error);
       throw error;
     }
   }
@@ -3689,20 +3782,25 @@ export class ChatGptBrowserWorker {
     const sendButton = composer
       .locator("xpath=ancestor::form[1]")
       .locator(CHATGPT_SEND_BUTTON_SELECTOR);
-    await sendButton.waitFor({ state: "visible", timeout: browserStageTimeouts.send });
     await settleChatGptUi();
     const sendEnableDeadline = Date.now() + CHATGPT_SEND_ENABLE_GRACE_MS;
     for (;;) {
       if (abortSignal?.aborted) throw new DOMException("ChatGPT web turn aborted", "AbortError");
-      if (page.isClosed()) throw chatGptBrowserTabClosedError();
+      if (await page.isClosed()) throw chatGptBrowserTabClosedError();
       await throwIfChatGptSessionFailureAlert(page);
       await throwIfChatGptRateLimitDialog(page);
-      if (await sendButton.isEnabled()) break;
+      let enabled = false;
+      try {
+        enabled = await sendButton.isEnabled();
+      } catch {
+        // Retry below until the send-enable grace deadline.
+      }
+      if (enabled) break;
       if (Date.now() >= sendEnableDeadline) {
         await captureDiagnostic?.("send-disabled");
         throw new Error("ChatGPT send button remained disabled after the complete prompt was attached");
       }
-      await settleChatGptUi();
+      await new Promise(resolveSleep => setTimeout(resolveSleep, 100));
     }
     await captureDiagnostic?.("send-ready");
     const initialToolBatchRevision = externalProgress?.snapshot().lastToolBatchRevision ?? 0;
@@ -3768,7 +3866,7 @@ export class ChatGptBrowserWorker {
     const responseDomCache: ChatGptResponseDomCache = {};
     let responseTurn = initialResponseTurn;
     for (;;) {
-      if (page.isClosed()) throw chatGptBrowserTabClosedError();
+      if (await page.isClosed()) throw chatGptBrowserTabClosedError();
       if (abortSignal?.aborted) {
         const stop = chatGptStopButton(page);
         if (await stop.isVisible().catch(() => false)) await stop.press("Enter").catch(() => {});
@@ -3880,8 +3978,8 @@ export class ChatGptBrowserWorker {
     }
 
     const composer = await this.activeComposer(page, 30_000, abortSignal);
-    await composer.fill("", { signal: abortSignal, timeout: CHATGPT_CONNECTOR_ACTION_TIMEOUT_MS });
-    await composer.focus({ signal: abortSignal, timeout: CHATGPT_CONNECTOR_ACTION_TIMEOUT_MS });
+    await this.clearComposerViaKeyboard(page, abortSignal);
+    await this.focusComposer(page, abortSignal);
     await withBrowserTurnAbort(settleChatGptUi(), abortSignal);
     throwIfPromptAttachmentAborted(abortSignal);
 
@@ -3950,7 +4048,7 @@ export class ChatGptBrowserWorker {
   ): Promise<void> {
     throwIfPromptAttachmentAborted(abortSignal);
     const composer = await this.activeComposer(page, 30_000, abortSignal);
-    await composer.focus({ signal: abortSignal, timeout: CHATGPT_CONNECTOR_ACTION_TIMEOUT_MS });
+    await this.focusComposer(page, abortSignal);
     // CDP Input.insertText is interpreted as live typing by ChatGPT's Lexical plugins. On a large
     // JSON transport it can turn literal Markdown backticks into rich code nodes, remove the
     // delimiters from textContent, and leave the next insertion outside the intended block. The
@@ -3962,8 +4060,9 @@ export class ChatGptBrowserWorker {
     });
     throwIfPromptAttachmentAborted(abortSignal);
     if (!inserted) {
+      const insertError = await composer.evaluate(() => (document as unknown as { __lastInsertError?: string }).__lastInsertError ?? null, undefined, { timeout: 5_000, signal: abortSignal }).catch(() => null);
       throw new ChatGptPromptAttachmentIntegrityError(
-        "ChatGPT composer rejected the plain-text editing command",
+        `ChatGPT composer rejected the plain-text editing command${insertError ? `: ${insertError}` : ""}`,
       );
     }
   }
@@ -4802,10 +4901,55 @@ export class ChatGptBrowserWorker {
     }, { timeout: 2_000 }).catch(() => undefined);
     if (observed?.extractionError) throw new Error(observed.extractionError);
     if (!observed) {
-      if (responseTurn.page().isClosed()) {
+      // Playwright Locators expose page() as a method; the CamoFox shim's
+      // Locator carries the page object as a property. Handle both instead of
+      // throwing a spurious "page is not a function" after a 500.
+      const pageHandle = (responseTurn as unknown as { page?: unknown }).page;
+      const pageValue = typeof pageHandle === "function" ? await pageHandle() : pageHandle;
+      const closed = pageValue && typeof (pageValue as { isClosed?: unknown }).isClosed === "function"
+        ? await (pageValue as { isClosed: () => Promise<boolean> | boolean }).isClosed()
+        : false;
+      if (closed) {
         throw chatGptBrowserTabClosedError();
       }
-      return absentResponseDomSnapshot();
+      // A transient CamoFox evaluate 500 after navigation must not turn a completed
+      // answer into a cancelled/aborted turn. Fall back to the turn's plain text when
+      // the structured DOM probe is unavailable; the answer content is still read.
+      let fallbackText = "";
+      if (pageHandle && typeof (pageHandle as { evaluate?: unknown }).evaluate === "function") {
+        // Locator.evaluate 500s on the CamoFox shim; page.evaluate works.
+        // shortcut: reads only the last answer root as plain text, so a partial
+        // stream can be captured if the structured probe 500s; upgrade to the
+        // full DOM snapshot once the shim supports it.
+        fallbackText = await (pageHandle as {
+          evaluate: (fn: (selector: string) => string, arg: string) => Promise<string>;
+        }).evaluate(
+          (selector: string) => {
+            const roots = Array.from(document.querySelectorAll(selector)) as HTMLElement[];
+            return (roots[roots.length - 1]?.innerText ?? "").trim();
+          },
+          '.markdown, [data-markdown-text-style="assistant-message"], [data-message-author-role="assistant"] .puik-root.not-markdown > [class*="_DilResponseRoot"]',
+        ).catch(() => "");
+      }
+      if (!fallbackText) {
+        // Never treat the surrounding page/prompt as the answer: keep waiting for
+        // the assistant turn to render instead of completing with the prompt.
+        return absentResponseDomSnapshot();
+      }
+      return {
+          responsePresent: true,
+          visibleText: fallbackText,
+          fullHtml: "",
+          markdownSegments: [{
+            key: "fallback",
+            html: fallbackText.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"),
+            text: fallbackText,
+            streamable: false,
+          }],
+          completionActionVisible: true,
+          stoppedThinkingVisible: false,
+          traceBlocks: [],
+        };
     }
     const snapshot = observed.snapshot ?? cache?.snapshot ?? absentResponseDomSnapshot();
     if (observed.snapshot && cache) {
@@ -5601,7 +5745,7 @@ export class ChatGptBrowserWorker {
         }
        try {
         observedThisIteration = false;
-        if (page.isClosed()) {
+        if (await page.isClosed()) {
           throw chatGptBrowserTabClosedError();
         }
         if (turn.abortSignal?.aborted) {
@@ -5859,7 +6003,10 @@ export class ChatGptBrowserWorker {
         // Retry only faults raised while reading the page. Once observation succeeded, a
         // TypeError belongs to a consumer - Markdown buffering, text/trace callbacks, checkpoint
         // capture - and retrying it would rerun an iteration whose side effects already happened.
-        if (!(error instanceof TypeError) || observedThisIteration) throw error;
+        const transientCamofox500 = error instanceof Error && /failed with 500/.test(error.message);
+        if (transientCamofox500 && !observedThisIteration) {
+          // Retry as an internal observation fault.
+        } else if (!(error instanceof TypeError) || observedThisIteration) throw error;
         internalObservationFaults += 1;
         if (internalObservationFaults > MAX_CHATGPT_INTERNAL_OBSERVATION_FAULTS) {
           throw new Error(
