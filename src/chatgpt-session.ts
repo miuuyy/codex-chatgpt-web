@@ -59,7 +59,7 @@ export async function waitForChatGptEffortControl(
   const composer = composers;
   const composerForm = composer.locator("xpath=ancestor::form[1]");
   const effortButton = composerForm.locator(CHATGPT_EFFORT_CONTROL_SELECTOR).filter({ visible: true });
-  const deadline = Date.now() + (options.selectorTimeoutMs ?? 30_000);
+  const deadline = Date.now() + (options.selectorTimeoutMs ?? 60_000);
   const stableAbsenceMs = options.stableAbsenceMs ?? 3_000;
   let absenceSince: number | undefined;
   let presenceObservations = 0;
@@ -117,7 +117,7 @@ export async function readChatGptEffortCapabilities(
   if (await waitForChatGptEffortRange(activation, timeout, options.signal) === "locked") {
     throw new Error(await chatGptLockedEffortMessage(chatGptLockedEffortPanel(activation.menu)));
   }
-  const { available } = await readChatGptEffortSnapshot(activation.sliderContainer);
+  const { available } = await readChatGptEffortSnapshot(activation.sliderContainer, 1_000, activation.page);
   options.signal?.throwIfAborted();
   return { solAvailable: true, extraHighAvailable: available[3] === true, proAvailable: available[4] === true };
 }

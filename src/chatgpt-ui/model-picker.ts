@@ -208,6 +208,7 @@ export interface ChatGptEffortActivation {
   menu: Locator;
   sliderContainer: Locator;
   slider: Locator;
+  page: Page;
 }
 
 // #993, November 15; extended November 23 for the three-family picker (Latest, 6, GPT-5.6 Sol).
@@ -284,18 +285,15 @@ export async function chatGptLockedEffortMessage(panel: Locator, label?: string)
 export async function waitForChatGptEffortRange(
   { menu, sliderContainer, slider }: ChatGptEffortActivation, timeout: number, signal?: AbortSignal,
 ): Promise<"slider" | "locked"> {
-  const stop = new AbortController();
-  const waitSignal = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
-  const options = { timeout, signal: waitSignal };
-  try {
-    return await Promise.race([
-      sliderContainer.waitFor({ state: "visible", ...options })
-        .then(() => slider.waitFor({ state: "attached", ...options })).then(() => "slider" as const),
-      chatGptLockedEffortPanel(menu).waitFor({ state: "visible", ...options }).then(() => "locked" as const),
-    ]);
-  } finally {
-    stop.abort();
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    signal?.throwIfAborted();
+    if (await chatGptLockedEffortPanel(menu).isVisible().catch(() => false)) return "locked";
+    if (await sliderContainer.isVisible().catch(() => false) && (await slider.count().catch(() => 0)) > 0) return "slider";
+    await new Promise(resolveSleep => setTimeout(resolveSleep, 50));
   }
+  signal?.throwIfAborted();
+  throw new Error("Timed out waiting for the ChatGPT effort slider");
 }
 
 export const CHATGPT_ACTIVE_EFFORT_SLIDER_SELECTOR =
@@ -332,7 +330,7 @@ async function visibleEffortSurface(
   const menu = await chatGptEffortMenuForControl(page, control);
   const surface = chatGptEffortSlider(page);
   if (await menu.isVisible().catch(() => false) || await surface.sliderContainer.isVisible().catch(() => false)) {
-    return { menu, ...surface };
+    return { menu, ...surface, page };
   }
   return undefined;
 }
@@ -430,12 +428,29 @@ export function parseChatGptEffortSliderState(
 export async function readChatGptEffortSnapshot(
   sliderContainer: Locator,
   timeoutMs = 1_000,
+  page?: Page,
 ): Promise<ChatGptEffortSliderState & { available: boolean[] }> {
-  const deadline = Date.now() + timeoutMs;
-  do {
+  const readSnapshot = async () => {
+    if (page) {
+      return await page.evaluate((selector) => {
+        const container = document.querySelector(selector);
+        if (!container) return { min: null, max: null, value: null, locks: [] as string[] };
+        const sliders = container.querySelectorAll('[role="slider"]');
+        const slider = sliders.length === 1 ? sliders[0] : undefined;
+        const power = container.hasAttribute("data-model-picker-power-slider")
+          && Boolean(container.querySelector('[data-orientation="horizontal"][aria-disabled="false"]'));
+        return {
+          min: slider?.getAttribute("aria-valuemin") ?? null,
+          max: slider?.getAttribute("aria-valuemax") ?? null,
+          value: slider?.getAttribute("aria-valuenow") ?? null,
+          locks: Array.from(container.querySelectorAll("[data-selected]"), tick =>
+            tick.getAttribute("data-locked") ?? (power ? "false" : null)),
+        };
+      }, CHATGPT_ACTIVE_EFFORT_SLIDER_SELECTOR);
+    }
     // Read the range, selection and locks in one DOM revision. Separate Playwright
     // reads can straddle hydration and combine a five-step range with four ticks.
-    const snapshot = await sliderContainer.evaluate(container => {
+    return await sliderContainer.evaluate(container => {
       const sliders = container.querySelectorAll('[role="slider"]');
       const slider = sliders.length === 1 ? sliders[0] : undefined;
       const power = container.hasAttribute("data-model-picker-power-slider")
@@ -448,6 +463,10 @@ export async function readChatGptEffortSnapshot(
           tick.getAttribute("data-locked") ?? (power ? "false" : null)),
       };
     });
+  };
+  const deadline = Date.now() + timeoutMs;
+  do {
+    const snapshot = await readSnapshot();
     const state = parseChatGptEffortSliderState(snapshot.min, snapshot.max, snapshot.value);
     if (!state) throw new Error("ChatGPT effort slider exposed an invalid ARIA range");
     if (snapshot.locks.some(lock => lock !== "true" && lock !== "false")) break;

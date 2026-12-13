@@ -11,7 +11,7 @@ import type { CodexProviderConfig } from "./types";
 import { VERSION } from "./version";
 
 export type RuntimeMode = "browser-only" | "full";
-export type BrowserHostMode = "managed-chrome" | "launcher";
+export type BrowserHostMode = "managed-chrome" | "launcher" | "camofox";
 export type BrowserInteractionMode = "automatic" | "manual";
 export type SubagentProtocol = "compatibility-v1" | "native";
 
@@ -110,6 +110,11 @@ export interface AppConfig {
   browserHost: BrowserHostMode;
   browserInteractionMode: BrowserInteractionMode;
   browserHostDescriptorPath?: string;
+  camofoxUrl?: string;
+  camofoxApiKey?: string;
+  camofoxUserId?: string;
+  camofoxSessionKey?: string;
+  camofoxSeedStorageState?: boolean;
   chromeExecutablePath: string;
   storageStatePath: string;
   brokerSocketPath: string;
@@ -411,6 +416,16 @@ export function loadConfigForSetup(): AppConfig {
 function parseConfig(value: unknown, path: string): AppConfig {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`Invalid configuration object in ${path}`);
   const parsed = { ...value } as Partial<AppConfig> & { useSavedChats?: unknown };
+  const envHost = process.env.CHATGPT_WEB_BROWSER_HOST?.trim();
+  if (envHost) parsed.browserHost = envHost as BrowserHostMode;
+  parsed.camofoxUrl ??= process.env.CHATGPT_WEB_CAMOFOX_URL?.trim() || process.env.CAMOFOX_URL?.trim();
+  parsed.camofoxApiKey ??= process.env.CHATGPT_WEB_CAMOFOX_API_KEY?.trim() || process.env.CAMOFOX_API_KEY?.trim();
+  parsed.camofoxUserId ??= process.env.CHATGPT_WEB_CAMOFOX_USER_ID?.trim() || process.env.CAMOFOX_USER_ID?.trim();
+  parsed.camofoxSessionKey ??= process.env.CHATGPT_WEB_CAMOFOX_SESSION_KEY?.trim() || process.env.CAMOFOX_SESSION_KEY?.trim();
+  if (parsed.camofoxSeedStorageState === undefined) {
+    const flag = process.env.CAMOFOX_SEED_STORAGE_STATE?.trim();
+    if (flag !== undefined) parsed.camofoxSeedStorageState = flag !== "0" && flag !== "false";
+  }
   // Retire the old chat-mode preference without invalidating existing installations.
   delete parsed.useSavedChats;
   if (parsed.version !== 3) throw new Error(`Unsupported configuration version in ${path}; rerun setup to migrate it`);
@@ -424,8 +439,11 @@ function parseConfig(value: unknown, path: string): AppConfig {
     throw new Error(`Invalid subagentProtocol in ${path}`);
   }
   if (parsed.host !== "127.0.0.1") throw new Error("The Responses proxy must bind to 127.0.0.1");
-  if (parsed.browserHost !== "managed-chrome" && parsed.browserHost !== "launcher") {
+  if (parsed.browserHost !== "managed-chrome" && parsed.browserHost !== "launcher" && parsed.browserHost !== "camofox") {
     throw new Error(`Invalid browserHost in ${path}`);
+  }
+  if (parsed.browserHost === "camofox" && !parsed.camofoxUrl) {
+    throw new Error(`Camoufox browser host requires camofoxUrl in ${path} (or CAMOFOX_URL)`);
   }
   const browserInteractionMode = parsed.browserInteractionMode ?? "automatic";
   if (browserInteractionMode !== "automatic" && browserInteractionMode !== "manual") {
@@ -636,6 +654,11 @@ export function providerConfig(config: AppConfig): CodexProviderConfig {
       browserInteractionMode: config.browserInteractionMode,
       browserHost: config.browserHost,
       browserHostDescriptorPath: config.browserHostDescriptorPath,
+      camofoxUrl: config.camofoxUrl,
+      camofoxApiKey: config.camofoxApiKey,
+      camofoxUserId: config.camofoxUserId,
+      camofoxSessionKey: config.camofoxSessionKey,
+      camofoxSeedStorageState: config.camofoxSeedStorageState,
       storageStatePath: config.storageStatePath,
       chromeExecutablePath: config.chromeExecutablePath,
       brokerSocketPath: config.brokerSocketPath,

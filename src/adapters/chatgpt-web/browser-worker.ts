@@ -94,6 +94,7 @@ import {
 } from "../../launcher-browser-host";
 import { checkChatGptWebTransport } from "./transport-budget";
 import { LauncherBrowserHelperClient } from "./launcher-helper-client";
+import { openCamofoxBrowser } from "./camofox-page-shim";
 import { assertChatGptModelFamily, chatGptModelFamilyMatches, hasConfirmedLockedInstant, selectChatGptModelFamily } from "./model-selection";
 import { MAX_CHATGPT_BROWSER_TABS } from "./concurrency";
 import {
@@ -457,7 +458,7 @@ export class ChatGptSubmissionRejectionObserver {
   private readonly requests = new Set<Request>();
   private readonly streams = new Map<Request, Response>();
   private checks: Array<Promise<ChatGptWebAdapterError | undefined>> = [];
-  private alertBaseline?: JSHandle<{ hasNewSizeError(): boolean }>;
+  private alertBaselineCaptured = false;
   private sawOwnedRequest = false;
   private alertFailure?: ChatGptWebAdapterError;
 
@@ -562,16 +563,20 @@ export class ChatGptSubmissionRejectionObserver {
   async captureAlertBaseline(): Promise<void> {
     if (!this.page) throw new Error("Cannot capture submission alerts before observing its page");
     const generation = this.generation;
-    const baseline = await this.page.evaluateHandle(() => {
+    await this.page.evaluate(() => {
+      const name = "__chatGptSizeBaseline__";
       const errors = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>('[role="alert"]')]
         .filter(element => !element.closest('.markdown, [data-turn-key], [data-turn-id-container], [data-message-author-role], [data-user-message-bubble], [contenteditable="true"]')
           && element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
           && /^The message you submitted was too long(?:, please edit it and resubmit)?\.$/.test(element.innerText.trim()));
       const initial = new WeakSet(errors());
-      return { hasNewSizeError: () => errors().some(element => !initial.has(element)) };
+      (window as any)[name] = { hasNewSizeError: () => errors().some(element => !initial.has(element)) };
     });
-    if (generation !== this.generation) { await baseline.dispose(); return; }
-    this.alertBaseline = baseline;
+    if (generation !== this.generation) {
+      await this.page.evaluate(() => { delete (window as any)["__chatGptSizeBaseline__"]; }).catch(() => {});
+      return;
+    }
+    this.alertBaselineCaptured = true;
   }
 
   begin(page: Page): void {
@@ -587,10 +592,10 @@ export class ChatGptSubmissionRejectionObserver {
   async failure(): Promise<ChatGptWebAdapterError | undefined> {
     const networkFailure = (await Promise.all(this.checks)).find(error => error !== undefined);
     if (networkFailure) return networkFailure;
-    if (!this.alertFailure && this.alertBaseline && this.sawOwnedRequest) {
+    if (!this.alertFailure && this.alertBaselineCaptured && this.sawOwnedRequest && this.page) {
       const generation = this.generation;
       const rejected = await withChatGptBrowserObservationTimeout(
-        this.alertBaseline.evaluate(baseline => baseline.hasNewSizeError()),
+        this.page.evaluate(() => Boolean((window as any)["__chatGptSizeBaseline__"]?.hasNewSizeError())),
       ).catch(() => false);
       // A closed/replaced document or an old stage never establishes a current size rejection.
       if (generation === this.generation && rejected) {
@@ -612,11 +617,11 @@ export class ChatGptSubmissionRejectionObserver {
     this.page?.off("response", this.onResponse);
     this.page?.off("requestfinished", this.onRequestFinished);
     this.page?.off("requestfailed", this.onRequestFailed);
+    void this.page?.evaluate(() => { delete (window as any)["__chatGptSizeBaseline__"]; }).catch(() => {});
     this.page = undefined;
     this.requests.clear();
     this.streams.clear();
-    void this.alertBaseline?.dispose().catch(() => {});
-    this.alertBaseline = undefined;
+    this.alertBaselineCaptured = false;
     this.sawOwnedRequest = false;
     this.alertFailure = undefined;
   }
@@ -1026,12 +1031,17 @@ interface ChatGptSubmissionDomCache {
 
 export interface ResolvedBrowserConfig {
   appName: string;
-  browserHost: "managed-chrome" | "launcher";
+  browserHost: "managed-chrome" | "launcher" | "camofox";
   browserHostDescriptorPath?: string;
   browserHelperScriptPath?: string;
   browserDiagnosticsPath?: string;
   storageStatePath: string;
   chromeExecutablePath: string;
+  camofoxUrl?: string;
+  camofoxApiKey?: string;
+  camofoxUserId?: string;
+  camofoxSessionKey?: string;
+  camofoxSeedStorageState?: boolean;
   turnTimeoutMs?: number;
   headed: boolean;
   autoApproveToolCalls: boolean;
@@ -1786,7 +1796,25 @@ class ChatGptBrowserDiagnostics {
 export function resolveBrowserConfig(provider: CodexProviderConfig): ResolvedBrowserConfig {
   const configured = provider.chatgptWeb ?? {};
   const appName = configured.appName?.trim() || CHATGPT_CONNECTOR_NAME;
-  const browserHost = configured.browserHost ?? "managed-chrome";
+  const configuredHost = configured.browserHost;
+  const envHostValue = process.env.CHATGPT_WEB_BROWSER_HOST?.trim();
+  const envHost = envHostValue === "managed-chrome" || envHostValue === "launcher" || envHostValue === "camofox"
+    ? envHostValue
+    : undefined;
+  // The Docker image sets camofox in the environment; an explicit launcher
+  // config still wins so desktop installs keep their owned Electron surface.
+  const browserHost: ResolvedBrowserConfig["browserHost"] = configuredHost === "launcher"
+    ? "launcher"
+    : (envHost ?? configuredHost ?? "managed-chrome");
+  const camofoxUrl = configured.camofoxUrl?.trim() || process.env.CAMOFOX_URL?.trim();
+  const camofoxApiKey = configured.camofoxApiKey?.trim() || process.env.CAMOFOX_API_KEY?.trim();
+  const camofoxUserId = configured.camofoxUserId?.trim() || process.env.CAMOFOX_USER_ID?.trim() || "chatgpt-login";
+  const camofoxSessionKey = configured.camofoxSessionKey?.trim() || process.env.CAMOFOX_SESSION_KEY?.trim() || "codex-chatgpt-web";
+  const camofoxSeedStorageState = configured.camofoxSeedStorageState
+    ?? process.env.CAMOFOX_SEED_STORAGE_STATE !== "0";
+  if (browserHost === "camofox" && !camofoxUrl) {
+    throw new Error("Camoufox browser host requires chatgptWeb.camofoxUrl or CAMOFOX_URL");
+  }
   const browserHostDescriptorPath = configured.browserHostDescriptorPath?.trim();
   const browserHelperScriptPath = configured.browserHelperScriptPath?.trim();
   const browserDiagnosticsPath = resolve(expandUserPath(
@@ -1820,6 +1848,11 @@ export function resolveBrowserConfig(provider: CodexProviderConfig): ResolvedBro
     browserDiagnosticsPath,
     storageStatePath: resolve(expandUserPath(configured.storageStatePath?.trim() || join(getConfigDir(), "browser", "storage-state.json"))),
     chromeExecutablePath: resolve(expandUserPath(configured.chromeExecutablePath?.trim() || defaultChromeExecutable())),
+    camofoxUrl,
+    camofoxApiKey,
+    camofoxUserId,
+    camofoxSessionKey,
+    camofoxSeedStorageState,
     ...(turnTimeoutMs !== undefined ? { turnTimeoutMs } : {}),
     headed: configured.headed !== false,
     autoApproveToolCalls: configured.autoApproveToolCalls === true,
@@ -2170,6 +2203,11 @@ export class ChatGptBrowserWorker {
       this.page = connection.page;
       return this.page;
     }
+    if (this.config.browserHost === "camofox") {
+      const { context } = await this.ensureManagedBrowser();
+      this.page = (await context.newPage()) as unknown as Page;
+      return this.page;
+    }
     if (!existsSync(this.config.storageStatePath) || !existsSync(loginVerificationMarkerPath(this.config.storageStatePath))) {
       throw new Error(`ChatGPT web login state is missing: ${this.config.storageStatePath}`);
     }
@@ -2190,8 +2228,23 @@ export class ChatGptBrowserWorker {
   private async ensureManagedBrowser(): Promise<{ browser: Browser; context: BrowserContext }> {
     if (this.managedBrowserReady) return this.managedBrowserReady;
     const opening = (async () => {
-      if (!existsSync(this.config.storageStatePath) || !existsSync(loginVerificationMarkerPath(this.config.storageStatePath))) {
+      // Camoufox owns its persistent profile; the Playwright checkpoint is only for managed-chrome.
+      if (this.config.browserHost !== "camofox" && (!existsSync(this.config.storageStatePath) || !existsSync(loginVerificationMarkerPath(this.config.storageStatePath)))) {
         throw new Error(`ChatGPT web login state is missing: ${this.config.storageStatePath}`);
+      }
+      if (this.config.browserHost === "camofox") {
+        const opened = await openCamofoxBrowser({
+          camofoxUrl: this.config.camofoxUrl!,
+          camofoxApiKey: this.config.camofoxApiKey,
+          camofoxUserId: this.config.camofoxUserId!,
+          camofoxSessionKey: this.config.camofoxSessionKey!,
+          camofoxSeedStorageState: this.config.camofoxSeedStorageState ?? true,
+          storageStatePath: this.config.storageStatePath,
+          headed: this.config.headed,
+        });
+        this.browser = opened.browser as unknown as Browser;
+        this.context = opened.context as unknown as BrowserContext;
+        return { browser: opened.browser as unknown as Browser, context: opened.context as unknown as BrowserContext };
       }
       if (!existsSync(this.config.chromeExecutablePath)) {
         throw new Error(`Configured Chrome executable does not exist: ${this.config.chromeExecutablePath}`);
@@ -2258,13 +2311,20 @@ export class ChatGptBrowserWorker {
       return mode;
     }
     const currentEffort = composerForm.locator(CHATGPT_EFFORT_CONTROL_SELECTOR).filter({ visible: true });
-    const effortWaitAbort = new AbortController();
+    let ready: "effort" | "rate-limit" | "session-expired" | undefined;
     try {
-      const ready = await Promise.race([
-        currentEffort.waitFor({ state: "visible", timeout: 70_000, signal: effortWaitAbort.signal }).then(() => "effort" as const),
-        chatGptRateLimitDialog(page).waitFor({ state: "visible", timeout: 70_000, signal: effortWaitAbort.signal }).then(() => "rate-limit" as const),
-        chatGptExpiredSessionAlert(page).waitFor({ state: "visible", timeout: 70_000, signal: effortWaitAbort.signal }).then(() => "session-expired" as const),
-      ]);
+      const deadline = Date.now() + 70_000;
+      while (Date.now() < deadline) {
+        if (await currentEffort.isVisible().catch(() => false)) { ready = "effort"; break; }
+        if (await chatGptRateLimitDialog(page).isVisible().catch(() => false)) { ready = "rate-limit"; break; }
+        if (await chatGptExpiredSessionAlert(page).isVisible().catch(() => false)) { ready = "session-expired"; break; }
+        await new Promise(resolveSleep => setTimeout(resolveSleep, 100));
+      }
+      if (!ready) {
+        throw chatGptModelControlUnavailableError(
+          "ChatGPT rendered the composer but its model/effort control did not become ready",
+        );
+      }
       if (ready === "rate-limit") await throwIfChatGptRateLimitDialog(page);
       if (ready === "session-expired") await throwIfChatGptSessionFailureAlert(page);
     } catch (error) {
@@ -2274,8 +2334,6 @@ export class ChatGptBrowserWorker {
       throw chatGptModelControlUnavailableError(
         "ChatGPT rendered the composer but its model/effort control did not become ready",
       );
-    } finally {
-      effortWaitAbort.abort();
     }
     await settleChatGptUi();
     await throwIfChatGptRateLimitDialog(page);
@@ -2293,13 +2351,7 @@ export class ChatGptBrowserWorker {
     const sliderContainer = activation.sliderContainer;
     const waitAbort = new AbortController();
     try {
-      const ready = await Promise.race([
-        waitForChatGptEffortRange(activation, 70_000, waitAbort.signal),
-        chatGptRateLimitDialog(page).waitFor({ state: "visible", timeout: 70_000, signal: waitAbort.signal }).then(() => "rate-limit" as const),
-        chatGptExpiredSessionAlert(page).waitFor({ state: "visible", timeout: 70_000, signal: waitAbort.signal }).then(() => "session-expired" as const),
-      ]);
-      if (ready === "rate-limit") await throwIfChatGptRateLimitDialog(page);
-      if (ready === "session-expired") await throwIfChatGptSessionFailureAlert(page);
+      const ready = await waitForChatGptEffortRange(activation, 70_000, waitAbort.signal);
       if (ready === "locked") {
         await throwIfChatGptRateLimitDialog(page);
         await throwIfChatGptSessionFailureAlert(page);
@@ -2327,8 +2379,15 @@ export class ChatGptBrowserWorker {
         await this.assertSelectedEffort(page, selected);
         return selected;
       }
+      await throwIfChatGptRateLimitDialog(page);
+      await throwIfChatGptSessionFailureAlert(page);
       await captureDiagnostic?.("effort-slider-visible");
     } catch (error) {
+      console.error("[selectModelAndEffort] effort failed", {
+        message: error instanceof Error ? error.message : String(error),
+        cause: error instanceof Error ? (error as Error).cause : undefined,
+        uiEffortIndex,
+      });
       if (error instanceof ChatGptWebAdapterError) throw error;
       await throwIfChatGptRateLimitDialog(page);
       await throwIfChatGptSessionFailureAlert(page);
@@ -2338,9 +2397,10 @@ export class ChatGptBrowserWorker {
     } finally {
       waitAbort.abort();
     }
+    try {
     const selectionUrl = page.url();
     const readAvailableEffort = async (container: Locator, menu: Locator) => {
-      const state = await readChatGptEffortSnapshot(container)
+      const state = await readChatGptEffortSnapshot(container, 1_000, page)
         .catch(error => { throw chatGptModelControlUnavailableAdapterError(String(error)); });
       if (uiEffortIndex > state.max - state.min) {
         const detail = uiEffortIndex === 4 ? await chatGptUnavailableProDetail(menu) : undefined;
@@ -2400,14 +2460,26 @@ export class ChatGptBrowserWorker {
       ...(modelFamily ? { modelFamily } : {}),
       selection: { url: selectionUrl, label: (await currentEffort.innerText()).trim() },
     };
+    console.log("[post08] first assertSelectedEffort");
     await this.assertSelectedEffort(page, selectedMode, false);
+    console.log("[post08] confirmation menu");
     const confirmation = await activateChatGptEffortMenu(page, currentEffort);
-    await confirmation.slider.waitFor({ state: "attached", timeout: 5_000 });
+    const confirmationDeadline = Date.now() + 5_000;
+    while (Date.now() < confirmationDeadline) {
+      if ((await confirmation.slider.count().catch(() => 0)) > 0) break;
+      await new Promise(resolveSleep => setTimeout(resolveSleep, 50));
+    }
+    if ((await confirmation.slider.count().catch(() => 0)) === 0) {
+      throw chatGptModelControlUnavailableAdapterError("ChatGPT did not reopen its effort slider for confirmation");
+    }
+    console.log("[post08] confirmed state");
     const confirmedState = await readAvailableEffort(confirmation.sliderContainer, confirmation.menu);
     if (confirmedState.min !== initialMin || confirmedState.value !== targetValue) {
       throw chatGptModelControlUnavailableAdapterError("ChatGPT did not persist the requested effort after closing its menu");
     }
+    console.log("[post08] assert model family", { modelFamily, uiEffortIndex });
     if (modelFamily) await assertChatGptModelFamily(confirmation, modelFamily, mode.effort, uiEffortIndex, 1_000);
+    console.log("[post08] usage model read");
     // A bare 'Pro' trigger does not identify the family selected by ChatGPT's Latest option.
     // Unknown evidence remains visible as unclassified Pro usage in Limits.
     if (trackUsage) {
@@ -2416,9 +2488,18 @@ export class ChatGptBrowserWorker {
     }
     await page.keyboard.press("Escape");
     await settleChatGptUi();
+    console.log("[post08] final assertSelectedEffort");
     await this.assertSelectedEffort(page, selectedMode, false);
+    console.log("[post08] confirmed");
     await captureDiagnostic?.("effort-selection-confirmed");
     return selectedMode;
+    } catch (error) {
+      console.error("[selectModelAndEffort] post-slider failed", {
+        message: error instanceof Error ? error.message : String(error),
+        stack: error instanceof Error ? error.stack : undefined,
+      });
+      throw error;
+    }
   }
 
   private async assertSelectedEffort(page: Page, mode: SelectedChatGptWebModelMode, verifyFamily = true): Promise<void> {
