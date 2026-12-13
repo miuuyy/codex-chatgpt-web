@@ -351,6 +351,7 @@ export async function waitForChatGptEffortRange(
   { menu, sliderContainer, slider }: ChatGptEffortActivation, timeout: number, signal?: AbortSignal,
 ): Promise<"slider" | "locked"> {
   const deadline = Date.now() + timeout;
+  await sliderContainer.waitFor({ state: "visible" });
   while (Date.now() < deadline) {
     signal?.throwIfAborted();
     if (await chatGptLockedEffortPanel(menu).isVisible().catch(() => false)) return "locked";
@@ -497,7 +498,7 @@ export async function readChatGptEffortSnapshot(
 ): Promise<ChatGptEffortSliderState & { available: boolean[] }> {
   const readSnapshot = async () => {
     if (page) {
-      return await page.evaluate((selector) => {
+      const snapshot = await page.evaluate((selector) => {
         const container = document.querySelector(selector);
         if (!container) return { min: null, max: null, value: null, locks: [] as string[] };
         const sliders = container.querySelectorAll('[role="slider"]');
@@ -512,6 +513,11 @@ export async function readChatGptEffortSnapshot(
             tick.getAttribute("data-locked") ?? (power ? "false" : null)),
         };
       }, CHATGPT_ACTIVE_EFFORT_SLIDER_SELECTOR);
+      if (!snapshot || typeof snapshot !== "object" || !Array.isArray(snapshot.locks)
+        || snapshot.min == null || snapshot.max == null || snapshot.value == null) {
+        throw new Error("ChatGPT effort availability could not be verified from its slider ticks");
+      }
+      return snapshot;
     }
     // Read the range, selection and locks in one DOM revision. Separate Playwright
     // reads can straddle hydration and combine a five-step range with four ticks.

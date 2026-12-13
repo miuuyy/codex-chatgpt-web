@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { assertChatGptModelFamily, chatGptModelFamilyMatches, selectChatGptModelFamily } from "../src/adapters/chatgpt-web/model-selection";
+import { CHATGPT_ACTIVE_EFFORT_SLIDER_SELECTOR } from "../src/chatgpt-ui/model-picker";
 import { chatGptUsageModelFromAnnouncements } from "../src/adapters/chatgpt-web/limits";
 
 test("model selection recognizes Latest in the launcher languages without accepting other model names", async () => {
@@ -135,6 +136,20 @@ test("coexisting Latest and 6 rows resolve 6 to explicit 6 and 6.2 to Latest wit
 
 test("split GPT-6.2 picker requires an explicit checked model and matching effort evidence", async () => {
   const menu = (label: string, announcements: string[], singleChecked = true) => ({
+    page: {
+      evaluate: async (fn: unknown, selector: unknown) => {
+        const source = typeof fn === "function" ? fn.toString() : "";
+        if (source.includes("menuitemradio")) {
+          return {
+            count: label === "GPT-6.2" ? 1 : 0,
+            checked: label === "GPT-6.2" && singleChecked,
+            soleChecked: label === "GPT-6.2" && singleChecked,
+          };
+        }
+        if (selector === CHATGPT_ACTIVE_EFFORT_SLIDER_SELECTOR) return announcements;
+        return true;
+      },
+    },
     menu: {
       getByRole: (_role: string, options: { name: RegExp }) => ({
         count: async () => options.name.test(label) ? 1 : 0,

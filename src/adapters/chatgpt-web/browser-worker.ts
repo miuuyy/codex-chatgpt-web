@@ -570,7 +570,9 @@ export class ChatGptSubmissionRejectionObserver {
     this.page?.off("response", this.onResponse);
     this.page?.off("requestfinished", this.onRequestFinished);
     this.page?.off("requestfailed", this.onRequestFailed);
-    void this.page?.evaluate(() => { delete (window as any)["__chatGptSizeBaseline__"]; }).catch(() => {});
+    if (this.page && typeof this.page.evaluate === "function") {
+      void this.page.evaluate(() => { delete (window as any)["__chatGptSizeBaseline__"]; }).catch(() => {});
+    }
     this.page = undefined;
     this.requests.clear();
     this.streams.clear();
