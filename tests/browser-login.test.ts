@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   browserLoginStateExists,
+  camofoxLoginStateExists,
   captureSystemBrowserLogin,
   loginToChatGpt,
   loginVerificationMarkerPath,
@@ -40,6 +41,27 @@ test("login starts with normal Chrome and captures state in a headed Keychain-aw
     if (previousLog === undefined) delete process.env.CODEX_LOGIN_ARG_LOG;
     else process.env.CODEX_LOGIN_ARG_LOG = previousLog;
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("camofox login state reads the session cookie jar", async () => {
+  const originalFetch = globalThis.fetch;
+  const config = defaultConfig("browser-only");
+  config.browserHost = "camofox";
+  config.camofoxUrl = "http://camofox.test";
+  config.camofoxUserId = "user";
+  config.storageStatePath = join(tmpdir(), "camofox-storage.json");
+  const respond = (cookies: Array<{ name: string; value: string; domain: string; path: string }>) => new Response(
+    JSON.stringify({ cookies, origins: [] }),
+    { status: 200, headers: { "content-type": "application/json" } },
+  );
+  try {
+    globalThis.fetch = (async () => respond([{ name: "session", value: "x", domain: "chatgpt.com", path: "/" }])) as unknown as typeof fetch;
+    expect(await camofoxLoginStateExists(config)).toBe(true);
+    globalThis.fetch = (async () => respond([{ name: "session", value: "x", domain: "example.com", path: "/" }])) as unknown as typeof fetch;
+    expect(await camofoxLoginStateExists(config)).toBe(false);
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });
 

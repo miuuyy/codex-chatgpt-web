@@ -33,7 +33,7 @@ if [ "${1:-serve}" = login ]; then
   '
 elif [ "${CHATGPT_WEB_OPERATOR_CONSOLE:-0}" = 1 ]; then
   unset VNC_PASSWORD VNC_PASSFILE
-  exec bun /app/deploy/private-display.ts sh /app/deploy/operator-console.sh
+  exec bun /app/deploy/operator-console.sh
 elif [ "${CHATGPT_WEB_OPERATOR_CONSOLE:-0}" = 0 ]; then
   unset CHATGPT_WEB_OPERATOR_PASSWORD
   unset VNC_PASSWORD VNC_PASSFILE

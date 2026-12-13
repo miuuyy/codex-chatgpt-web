@@ -2,9 +2,11 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { chromium, type BrowserContext, type BrowserContextOptions } from "playwright-core";
+import { chromium, type BrowserContext, type BrowserContextOptions, type Page } from "playwright-core";
 import type { AppConfig } from "./config";
 import { atomicWriteFile } from "./config";
+import { CamofoxClient, camofoxSessionIsLoggedIn } from "./adapters/chatgpt-web/camofox-client";
+import { openCamofoxBrowser } from "./adapters/chatgpt-web/camofox-page-shim";
 import {
   assertAuthenticatedChatGptPage,
   assertNewChatPage,
@@ -453,6 +455,9 @@ export async function loginToChatGpt(
   config: AppConfig,
   options: { timeoutMs?: number } = {},
 ): Promise<BrowserLoginResult> {
+  if (config.browserHost === "camofox") {
+    return loginToChatGptCamofox(config, options);
+  }
   if (!existsSync(config.chromeExecutablePath)) {
     throw new Error(`Google Chrome was not found at ${config.chromeExecutablePath}. Pass --chrome with its executable path.`);
   }
@@ -516,6 +521,41 @@ export async function loginToChatGpt(
   }
 }
 
+async function loginToChatGptCamofox(
+  config: AppConfig,
+  options: { timeoutMs?: number },
+): Promise<BrowserLoginResult> {
+  if (!config.camofoxUrl) throw new Error("Camoufox browser host requires chatgptWeb.camofoxUrl or CAMOFOX_URL");
+  const opened = await openCamofoxBrowser({
+    camofoxUrl: config.camofoxUrl,
+    camofoxApiKey: config.camofoxApiKey,
+    camofoxUserId: config.camofoxUserId ?? "chatgpt-login",
+    camofoxSessionKey: config.camofoxSessionKey ?? "codex-chatgpt-web",
+    camofoxSeedStorageState: config.camofoxSeedStorageState ?? true,
+    storageStatePath: config.storageStatePath,
+    headed: true,
+  });
+  const page = await opened.context.newPage() as unknown as Page;
+  try {
+    await page.goto(CHATGPT_NEW_CHAT_URL, { waitUntil: "domcontentloaded", timeout: 60_000 });
+    const composer = page.locator(CHATGPT_COMPOSER_SELECTOR).filter({ visible: true }).first();
+    await composer.waitFor({ state: "visible", timeout: options.timeoutMs ?? 10 * 60_000 });
+    await assertAuthenticatedChatGptPage(page);
+    await assertNewChatPage(page);
+    const inspected = await detectChatGptAccountCapabilities(page);
+    return {
+      storageStatePath: config.storageStatePath,
+      accountSurfaceUrl: page.url(),
+      solAvailable: inspected.solAvailable,
+      extraHighAvailable: inspected.extraHighAvailable === true,
+      proAvailable: inspected.proAvailable,
+    };
+  } finally {
+    await page.close();
+    await opened.context.close();
+  }
+}
+
 export function browserLoginStateExists(config: AppConfig): boolean {
   if (!existsSync(config.storageStatePath)) return false;
   const markerPath = loginVerificationMarkerPath(config.storageStatePath);
@@ -523,6 +563,16 @@ export function browserLoginStateExists(config: AppConfig): boolean {
   try {
     const marker = JSON.parse(readFileSync(markerPath, "utf8")) as Partial<LoginVerificationMarker>;
     return marker.version === 1 && marker.authenticated === true && typeof marker.verifiedAt === "string";
+  } catch {
+    return false;
+  }
+}
+
+export async function camofoxLoginStateExists(config: AppConfig): Promise<boolean> {
+  if (config.browserHost !== "camofox" || !config.camofoxUrl) return false;
+  try {
+    const client = new CamofoxClient(config.camofoxUrl, config.camofoxApiKey);
+    return await camofoxSessionIsLoggedIn(client, config.camofoxUserId ?? "chatgpt-login");
   } catch {
     return false;
   }

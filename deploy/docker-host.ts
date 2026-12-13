@@ -1,6 +1,6 @@
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { browserLoginStateExists, loginToChatGpt } from "../src/browser-login";
-import { defaultConfig, getConfigPath, loadConfig, saveConfig } from "../src/config";
+import { browserLoginStateExists, camofoxLoginStateExists, loginToChatGpt } from "../src/browser-login";
+import { defaultConfig, getConfigPath, loadConfig, saveConfig, type AppConfig } from "../src/config";
 import { TurnBroker, closeTurnBrokers } from "../src/adapters/chatgpt-web/turn-broker";
 import { connectTunnel, stopTunnel, waitForTunnelReady } from "../src/tunnel";
 import { dockerHarnessOptions, withDockerHarness } from "./docker-harness";
@@ -8,13 +8,20 @@ import { startServer } from "../src/server";
 import { dockerBrowserSettings, dockerLoginAction } from "./operator-settings";
 import { gatewayRequest } from "./gateway";
 
-function configForContainer() {
+function configForContainer(): AppConfig {
   const existing = existsSync(getConfigPath()) ? loadConfig() : defaultConfig("browser-only");
-  if (existing.mode !== "browser-only" || existing.browserHost !== "managed-chrome"
-    || existing.browserInteractionMode !== "automatic") {
+  if (existing.mode !== "browser-only" || existing.browserInteractionMode !== "automatic") {
     throw new Error("Use a fresh Docker-only appdata directory; do not mount a desktop launcher config");
   }
-  return { ...existing, chromeExecutablePath: "/app/deploy/chromium.sh", headed: dockerBrowserSettings(process.env).headed };
+  const camofoxUrl = process.env.CAMOFOX_URL?.trim() || process.env.CHATGPT_WEB_CAMOFOX_URL?.trim();
+  if (existing.browserHost === "camofox" || camofoxUrl) {
+    return { ...existing, browserHost: "camofox", camofoxUrl: existing.camofoxUrl ?? camofoxUrl,
+      headed: true, chromeExecutablePath: "/app/deploy/chromium.sh" };
+  }
+  if (existing.browserHost !== "managed-chrome") {
+    throw new Error("Use a fresh Docker-only appdata directory; do not mount a desktop launcher config");
+  }
+  return { ...existing, chromeExecutablePath: "/app/deploy/chromium.sh", headed: dockerBrowserSettings(process.env, "managed-chrome").headed };
 }
 
 async function interactiveLogin(config: ReturnType<typeof configForContainer>) {
@@ -34,14 +41,21 @@ if (import.meta.main) {
     if (compatToken.length < 32 || (codexToken !== undefined && (codexToken.length < 32 || codexToken === compatToken))) {
       throw new Error("Set a random compatibility token of 32+ characters; optional Codex token must be equally strong and different.");
     }
-    const login = dockerLoginAction(dockerBrowserSettings(process.env).consoleEnabled,
-      existsSync(getConfigPath()), existsSync(config.storageStatePath), browserLoginStateExists(config));
+    const browserHost = config.browserHost === "camofox" ? "camofox" : "managed-chrome";
+    const camofox = browserHost === "camofox";
+    const consoleEnabled = dockerBrowserSettings(process.env, browserHost).consoleEnabled;
+    const stateVerified = camofox
+      ? await camofoxLoginStateExists(config)
+      : browserLoginStateExists(config);
+    const login = camofox
+      ? stateVerified ? "serve" : consoleEnabled ? "bootstrap" : "stop"
+      : dockerLoginAction(consoleEnabled, existsSync(getConfigPath()), existsSync(config.storageStatePath), stateVerified);
     if (login === "bootstrap") {
-      console.info("First-run sign-in: open the private operator console, sign in, then quit the dedicated Chromium window. The API stays offline until login is verified.");
+      console.info("First-run sign-in: open the private operator console, sign in to ChatGPT, then wait for the bridge to start. The API stays offline until login is verified.");
       await interactiveLogin(config);
       config = configForContainer();
     }
-    if (login === "stop" || !browserLoginStateExists(config)) {
+    if (login === "stop" || !(camofox ? await camofoxLoginStateExists(config) : browserLoginStateExists(config))) {
       throw new Error("Complete interactive browser sign-in before starting the API service.");
     }
     const harness = dockerHarnessOptions(process.env, codexToken);

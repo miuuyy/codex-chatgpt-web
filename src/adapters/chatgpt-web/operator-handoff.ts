@@ -20,7 +20,7 @@ export async function challengeInterstitial(page: Page): Promise<boolean> {
 
 export function securityCheckError(held = false): ChatGptWebAdapterError {
   return new ChatGptWebAdapterError(held
-    ? "ChatGPT requires human verification. Open the private operator console and inspect the held Chromium tab. Close that tab when finished. Nothing will be resent; check for prior actions before starting a new request."
+    ? "ChatGPT requires human verification. Open the private operator console and inspect the held CamoFox tab. Close that tab when finished. Nothing will be resent; check for prior actions before starting a new request."
     : "ChatGPT requires human verification. Use the private operator console if enabled, or complete the check in the signed-in browser. Nothing will be resent; check for prior actions before starting a new request.",
   { status: 403, errorType: "permission_error", code: "chatgpt_security_check", retryable: false });
 }
