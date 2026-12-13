@@ -137,10 +137,10 @@ These steps are for the native Unraid template. For a source checkout, see
 [Source build with Docker Compose](#source-build-with-docker-compose).
 
 1. In Unraid, open **Docker**. If the container's **Repository** is set to a
-   specific commit tag, it won't follow updates to `stable`. Edit the
+   specific commit tag, it won't follow updates to `main`. Edit the
    container and set the Repository to
-   `ghcr.io/turtlegostutututu/chatgpt-web-agent-bridge:stable` if you want to
-   follow that tag again.
+   `ghcr.io/turtlegostutututu/chatgpt-web-agent-bridge:main` if you want to
+   follow the auto-published `main` image again.
 2. Click **Check for Updates**, then apply the available update for
    **chatgpt-web-bridge**. If you've confirmed a new image is published but
    Unraid still says the container is up to date, switch to **Advanced View**

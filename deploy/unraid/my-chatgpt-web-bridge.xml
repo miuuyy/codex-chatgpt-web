@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Container version="2">
   <Name>chatgpt-web-bridge</Name>
-  <Repository>ghcr.io/turtlegostutututu/chatgpt-web-agent-bridge:stable</Repository>
+  <Repository>ghcr.io/turtlegostutututu/chatgpt-web-agent-bridge:main</Repository>
   <WebUI>http://[IP]:17843/vnc.html</WebUI>
   <Network>bridge</Network>
   <Privileged>false</Privileged>
