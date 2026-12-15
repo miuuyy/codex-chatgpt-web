@@ -442,3 +442,27 @@ test.skipIf(!process.env.CHATGPT_DOM_TEST_BROWSER)("the three-family limited Plu
     await worker.assertSelectedEffort(page, selected);
   } finally { await browser.close(); }
 }, 15_000);
+
+test.skipIf(!process.env.CHATGPT_DOM_TEST_BROWSER)("sliderless inline-default GPT-6.2 picker still selects and verifies 6.2, 6, and 5.6 before Send (2026-12-15)", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHATGPT_DOM_TEST_BROWSER, headless: true });
+  try {
+    const fixture = readFileSync(new URL("./fixtures/chatgpt-model-picker-inline-default-2026-12-15.html", import.meta.url), "utf8");
+    const worker = Object.create(ChatGptBrowserWorker.prototype) as any;
+    const caps = { localToolsEnabled: false, solAvailable: true, extraHighAvailable: false, proAvailable: false };
+    for (const [family, effort, expectedLabel] of [
+      ["6.2", "high", "6.2 High"],
+      ["6", "medium", "6 Medium"],
+      ["5.6", "high", "5.6 High"],
+    ] as const) {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(5_000);
+      await page.setContent(fixture);
+      expect(await page.locator("[data-model-picker-power-slider]").count()).toBe(0);
+      const selected = await worker.selectModelAndEffort(page, "gpt-5.6-sol", effort, caps, undefined, false, family);
+      expect(selected.selection.label).toBe(expectedLabel);
+      await worker.assertSelectedEffort(page, selected);
+      expect(await page.locator('[contenteditable="true"]').innerText()).toBe("Draft");
+      await page.close();
+    }
+  } finally { await browser.close(); }
+}, 30_000);
