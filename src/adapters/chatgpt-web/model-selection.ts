@@ -1,7 +1,10 @@
 import {
   type ChatGptEffortActivation,
+  activateChatGptModelRow,
+  activateChatGptSliderlessModelRow,
   chatGptModelOption,
   chatGptLockedEffortPanel,
+  chatGptSliderlessAdvancedView,
   expandChatGptOlderModelRows,
   openChatGptModelRows,
   parseChatGptEffortSliderState,
@@ -26,6 +29,12 @@ function familyOption(menu: EffortMenu, family: ChatGptWebModelFamily, effort?: 
   });
 }
 
+async function isSliderlessAdvancedMenu(menu: EffortMenu): Promise<boolean> {
+  if (!menu.sliderContainer) return false;
+  if (await menu.sliderContainer.isVisible().catch(() => false)) return false;
+  return await chatGptSliderlessAdvancedView(menu.menu).isVisible().catch(() => false);
+}
+
 /** Model and effort are separate browser controls; a generic Pro label proves neither family. */
 export async function selectChatGptModelFamily(
   menu: EffortMenu,
@@ -34,18 +43,39 @@ export async function selectChatGptModelFamily(
   effort?: ChatGptWebAdapterEffort,
 ): Promise<EffortMenu> {
   try {
-    let option = await familyOption(menu, family, effort);
+    let activeMenu = menu;
+    let option = await familyOption(activeMenu, family, effort);
     if (await option.count() > 1) throw familyError(family);
-    if (await option.count() === 1 && await option.getAttribute("aria-checked") === "true") return menu;
-    await openChatGptModelRows(menu.menu);
+    if (await option.count() === 1 && await option.getAttribute("aria-checked") === "true") {
+      if (!await isSliderlessAdvancedMenu(activeMenu)) return activeMenu;
+      // 2026-12-15: the requested family is already checked in a sliderless inline-default
+      // advanced view (no effort slider attached). First try activating it directly; if Radix
+      // RadioGroup ignores re-selecting the checked item, pivot through another enabled family
+      // row so the picker exits inline-default mode before re-selecting the requested family.
+      await activateChatGptModelRow(option);
+      activeMenu = await activate();
+      if (!await isSliderlessAdvancedMenu(activeMenu)) {
+        const confirmed = await familyOption(activeMenu, family, effort);
+        if (await confirmed.count() === 1 && await confirmed.getAttribute("aria-checked") === "true") {
+          return activeMenu;
+        }
+      }
+      if (!await activateChatGptSliderlessModelRow(activeMenu.menu, { excludeVersion: family })) {
+        throw familyError(family);
+      }
+      activeMenu = await activate();
+      option = await familyOption(activeMenu, family, effort);
+      if (await option.count() > 1) throw familyError(family);
+    }
+    await openChatGptModelRows(activeMenu.menu);
     try {
       await option.waitFor({ state: "visible", timeout: 1_500 });
     } catch (hidden) {
       // #1035: a collapsed "Older models" group keeps the row hidden. Expand it only after
       // the advanced list has had time to appear; the group may mount its rows on expansion.
       if (!(hidden instanceof Error) || hidden.name !== "TimeoutError") throw hidden;
-      if (await expandChatGptOlderModelRows(menu.menu)) {
-        option = await familyOption(menu, family, effort);
+      if (await expandChatGptOlderModelRows(activeMenu.menu)) {
+        option = await familyOption(activeMenu, family, effort);
         if (await option.count() > 1) throw familyError(family);
         await option.waitFor({ state: "visible", timeout: 5_000 });
       } else {
@@ -54,12 +84,7 @@ export async function selectChatGptModelFamily(
     }
     // The Radix picker can place a popover over the row while leaving it
     // keyboard-accessible. Use the menu item's native Enter activation.
-    if (await option.getAttribute("data-radix-collection-item") !== null) {
-      if (!await option.isEnabled()) throw familyError(family);
-      await option.press("Enter", { timeout: 5_000 });
-    } else {
-      await option.click({ timeout: 5_000 });
-    }
+    await activateChatGptModelRow(option);
     // Choosing a family returns the open picker to its slider. Keep that surface:
     // Escape followed by an immediate reopen races the outgoing menu's cleanup.
     // Activation reuses the open menu and verifies its owner before returning it.

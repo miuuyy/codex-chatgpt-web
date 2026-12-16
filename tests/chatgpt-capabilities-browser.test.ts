@@ -66,3 +66,32 @@ test.skipIf(!browserPath)("only a unique recognized Think control proves a Luna 
     expect(await page.locator('#prompt-textarea').innerText()).toBe('Keep my draft');
   } finally { await browser.close(); }
 }, 60_000);
+
+test.skipIf(!browserPath)("setup reads capabilities when the default inline GPT-6.2 picker opens sliderless in advanced view (2026-12-15)", async () => {
+  const browser = await chromium.launch({ executablePath: browserPath, headless: true });
+  try {
+    const fixture = readFileSync(new URL("./fixtures/chatgpt-model-picker-inline-default-2026-12-15.html", import.meta.url), "utf8");
+    for (const scenario of [
+      { name: "plus", preamble: "", expected: { solAvailable: true, extraHighAvailable: false, proAvailable: false } },
+      { name: "pro", preamble: "<script>window.proRange=true;</script>", expected: { solAvailable: true, extraHighAvailable: true, proAvailable: true } },
+      { name: "post-dec23-without-5.6", preamble: "<script>window.omitGpt56=true;</script>", expected: { solAvailable: true, extraHighAvailable: false, proAvailable: false } },
+    ]) {
+      const page = await browser.newPage();
+      await page.setContent(scenario.preamble + fixture);
+      expect(await page.locator("[data-model-picker-power-slider]").count()).toBe(0);
+      expect(await detectChatGptAccountCapabilities(page, { selectorTimeoutMs: 3_000, stableAbsenceMs: 0 })).toEqual(scenario.expected);
+      expect(await page.locator("#picker").isVisible()).toBeFalse();
+      expect(await page.locator('[contenteditable="true"]').innerText()).toBe("Draft");
+      await page.close();
+    }
+    // Fail closed if selecting a model family still never mounts an effort slider.
+    const brokenPage = await browser.newPage();
+    await brokenPage.setContent("<script>window.brokenNoSliderOnAnyModel=true;</script>" + fixture);
+    const failure = await detectChatGptAccountCapabilities(brokenPage, { selectorTimeoutMs: 1_500, stableAbsenceMs: 0 })
+      .then(() => undefined, error => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect(await brokenPage.locator("#picker").isVisible()).toBeFalse();
+    expect(await brokenPage.locator('[contenteditable="true"]').innerText()).toBe("Draft");
+    await brokenPage.close();
+  } finally { await browser.close(); }
+}, 30_000);

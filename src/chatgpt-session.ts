@@ -2,8 +2,10 @@ import { CHATGPT_COMPOSER_SELECTOR, chatGptThinkButtons } from "./chatgpt-ui/com
 import {
   CHATGPT_EFFORT_CONTROL_SELECTOR,
   activateChatGptEffortMenu,
+  activateChatGptSliderlessModelRow,
   chatGptLockedEffortPanel,
   chatGptLockedEffortMessage,
+  chatGptSliderlessAdvancedView,
   waitForChatGptEffortRange,
   readChatGptEffortSnapshot,
   type ChatGptEffortActivation,
@@ -135,9 +137,44 @@ export async function detectChatGptAccountCapabilities(
   }
   if (!effortButton) return { solAvailable: false, extraHighAvailable: false, proAvailable: false };
   try {
-    const activation = await activateChatGptEffortMenu(page, effortButton, { settleMs: options.settleMs });
+    let activation = await activateChatGptEffortMenu(page, effortButton, { settleMs: options.settleMs });
     options.signal?.throwIfAborted();
-    return await readChatGptEffortCapabilities(activation, options);
+    const timeout = options.selectorTimeoutMs ?? 70_000;
+    const stop = new AbortController();
+    const waitSignal = options.signal ? AbortSignal.any([options.signal, stop.signal]) : stop.signal;
+    let initial: "slider" | "locked" | "sliderless-advanced";
+    try {
+      initial = await Promise.race([
+        waitForChatGptEffortRange(activation, timeout, waitSignal),
+        chatGptSliderlessAdvancedView(activation.menu)
+          .waitFor({ state: "visible", timeout, signal: waitSignal })
+          .then(async () => {
+            const hasInlineMarker = await activation.menu
+              .locator('[data-inline-model="true"][data-effort-header="false"]')
+              .count().catch(() => 0) > 0;
+            if (!hasInlineMarker) {
+              await new Promise(resolveSleep => setTimeout(resolveSleep, Math.min(500, timeout)));
+              waitSignal.throwIfAborted();
+            }
+            return "sliderless-advanced" as const;
+          }),
+      ]);
+    } finally {
+      stop.abort();
+    }
+    if (initial === "sliderless-advanced") {
+      if (await activateChatGptSliderlessModelRow(activation.menu)) {
+        activation = await activateChatGptEffortMenu(page, effortButton, { settleMs: options.settleMs });
+        options.signal?.throwIfAborted();
+      }
+      return await readChatGptEffortCapabilities(activation, options);
+    }
+    if (initial === "locked") {
+      throw new Error(await chatGptLockedEffortMessage(chatGptLockedEffortPanel(activation.menu)));
+    }
+    const { available } = await readChatGptEffortSnapshot(activation.sliderContainer);
+    options.signal?.throwIfAborted();
+    return { solAvailable: true, extraHighAvailable: available[3] === true, proAvailable: available[4] === true };
   } catch (error) {
     await options.onFailureBeforeCleanup?.(error);
     throw error;

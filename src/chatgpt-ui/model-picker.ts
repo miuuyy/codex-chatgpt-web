@@ -225,6 +225,67 @@ export function chatGptLockedEffortPanel(menu: Locator): Locator {
   return menu.locator(lockedPanel + ' >> xpath=self::*[../@data-model-picker-view="advanced"]');
 }
 
+// 2026-12-15 live Windows capture (default inline GPT-6.2):
+// When the default inline model has no effort header (data-inline-model="true"
+// data-effort-header="false"), opening the model control renders data-model-picker-view="advanced"
+// directly with enabled model-family rows and no attached slider until a family is selected.
+// Excludes #993 locked-effort panels (which expose disabled effort rows) and any view with a slider.
+const sliderlessAdvancedView =
+  ':is(:scope[data-model-picker-view="advanced"], [data-model-picker-view="advanced"])'
+  + `:has(${enabledFamily}:not([inert] *, [aria-hidden="true"] *))`
+  + `:not(:has(${disabledEffort}))`
+  + `:not(:has([role="slider"], ${CHATGPT_EFFORT_SLIDER_CONTAINER_SELECTOR}))`;
+
+export function chatGptSliderlessAdvancedView(menu: Locator): Locator {
+  return menu.locator(sliderlessAdvancedView);
+}
+
+/** Activate a model-family menuitemradio using Radix keyboard Enter when applicable. */
+export async function activateChatGptModelRow(option: Locator): Promise<void> {
+  if (await option.getAttribute("data-radix-collection-item") !== null) {
+    if (!await option.isEnabled()) throw new Error("ChatGPT model option is disabled");
+    await option.press("Enter", { timeout: 5_000 });
+  } else {
+    await option.click({ timeout: 5_000 });
+  }
+}
+
+/**
+ * When the picker opens directly in the sliderless advanced model list, activate a recognized
+ * enabled model row (preferring unchecked families first so Radix commits a real change) so the
+ * caller can inspect or adjust the resulting effort slider. Never infers capabilities from rows.
+ */
+export async function activateChatGptSliderlessModelRow(
+  menu: Locator,
+  options: { excludeVersion?: "5.6" | "6" | "6.2" } = {},
+): Promise<boolean> {
+  // Prefer explicit 6 (carries full Plus/Pro range and is not retiring), then 5.6, then 6.2.
+  const families = (["6", "5.6", "6.2"] as const).filter(version => version !== options.excludeVersion);
+  const findCandidate = async (requireUnchecked: boolean): Promise<Locator | undefined> => {
+    for (const version of families) {
+      const option = await chatGptModelOption(menu, { version, name: "sol" });
+      if (await option.count() !== 1) continue;
+      if (await option.getAttribute("aria-disabled") === "true"
+        || await option.getAttribute("data-disabled") !== null) continue;
+      if (!await option.isVisible().catch(() => false)) continue;
+      const checked = await option.getAttribute("aria-checked") === "true";
+      if (requireUnchecked && checked) continue;
+      return option;
+    }
+    return undefined;
+  };
+  let candidate = await findCandidate(true);
+  if (!candidate && await expandChatGptOlderModelRows(menu)) {
+    candidate = await findCandidate(true);
+  }
+  if (!candidate && !options.excludeVersion) {
+    candidate = await findCandidate(false);
+  }
+  if (!candidate) return false;
+  await activateChatGptModelRow(candidate);
+  return true;
+}
+
 const CHATGPT_DISABLED_EFFORT_MESSAGE =
   "ChatGPT has disabled reasoning options for the selected model. Open the model picker to see when they are available again.";
 

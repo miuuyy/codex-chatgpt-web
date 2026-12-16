@@ -1,0 +1,171 @@
+<!-- Behavioral fixture reconstructed from the 2026-12-15 live Windows Plus capture (default inline GPT-6.2 picker); not a raw page dump. -->
+<form data-chatgpt-composer>
+  <div contenteditable="true" data-composer-markdown role="textbox">Draft</div>
+  <button id="control" type="button" aria-label="Select ChatGPT model" aria-haspopup="menu"
+    aria-controls="picker" aria-expanded="false" data-state="closed"
+    data-composer-navigation-target="reasoning" data-selected-reasoning-effort="medium">GPT-6.2</button>
+</form>
+<div id="picker" role="menu" aria-orientation="vertical" data-state="closed" data-radix-menu-content="" hidden>
+  <div role="group" data-reduced-motion="false" data-transitions-ready="true" data-model-picker-view="advanced" data-merged-picker="false">
+    <div id="simple-panel" aria-hidden="true" data-active="false" inert>
+      <div>
+        <div id="header-active" data-active="false">
+          <div id="header-meta" data-explicit-model="false" data-has-speed-control="false"
+            data-inline-model="true" data-effort-header="false" data-ultra-warning-visible="false">
+            <div role="menuitem" aria-label="Select model" data-interactive="true"
+              data-model-picker-view-toggle="true" tabindex="0" data-radix-collection-item="">
+              <div data-menu-row-content="true"><span id="header-model" data-model-selection-label="gpt-6-2">GPT-6.2</span><span id="header-effort"></span></div>
+            </div>
+          </div>
+        </div>
+        <div id="slider-panel" data-active="false"></div>
+      </div>
+    </div>
+    <div id="advanced-panel" aria-hidden="false" data-active="true">
+      <div data-model-picker-list="true">
+        <span id="sr-locked">Locked, opens access options</span>
+        <span id="sr-limit">Usage limit reached</span>
+        <div role="menuitemradio" aria-checked="true" data-model-selected="true" data-key="6.2" tabindex="-1" data-radix-collection-item="">
+          <div data-menu-row-content="true"><span>6.2</span></div>
+        </div>
+        <div role="menuitemradio" aria-checked="false" data-key="6" tabindex="-1" data-radix-collection-item="">
+          <div data-menu-row-content="true"><span>6</span></div>
+        </div>
+        <div role="menuitemradio" aria-checked="false" data-key="5.6" tabindex="-1" data-radix-collection-item="">
+          <div data-menu-row-content="true"><div><span>GPT-5.6</span><span>Leaving on December 23</span></div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<script>(() => {
+  const control = document.getElementById("control");
+  const menu = document.getElementById("picker");
+  const group = menu.querySelector("[data-model-picker-view]");
+  const simple = document.getElementById("simple-panel");
+  const advanced = document.getElementById("advanced-panel");
+  const headerActive = document.getElementById("header-active");
+  const headerMeta = document.getElementById("header-meta");
+  const headerModel = document.getElementById("header-model");
+  const headerEffort = document.getElementById("header-effort");
+  const sliderPanel = document.getElementById("slider-panel");
+  const toggle = menu.querySelector('[data-model-picker-view-toggle="true"]');
+  if (window.omitGpt56) menu.querySelector('[data-key="5.6"]')?.remove();
+
+  const efforts = window.proRange ? ["Instant", "Medium", "High", "Extra High", "Pro"] : ["Instant", "Medium", "High"];
+  const effortAttrs = ["none", "medium", "high", "xhigh", "max"];
+  let selected = "6.2";
+  let inlineDefault = true;
+  let value = 0;
+
+  function setView(viewName) {
+    group.setAttribute("data-model-picker-view", viewName);
+    const isSimple = viewName === "simple";
+    simple.inert = !isSimple;
+    simple.setAttribute("aria-hidden", String(!isSimple));
+    simple.setAttribute("data-active", String(isSimple));
+    simple.style.display = isSimple ? "" : "none";
+    advanced.inert = isSimple;
+    advanced.setAttribute("aria-hidden", String(isSimple));
+    advanced.setAttribute("data-active", String(!isSimple));
+    advanced.style.display = isSimple ? "none" : "";
+  }
+
+  function renderSimple() {
+    if (inlineDefault || window.brokenNoSliderOnAnyModel) {
+      headerActive.setAttribute("data-active", "false");
+      headerMeta.setAttribute("data-inline-model", "true");
+      headerMeta.setAttribute("data-effort-header", "false");
+      headerModel.textContent = "GPT-6.2";
+      headerEffort.textContent = "";
+      sliderPanel.setAttribute("data-active", "false");
+      sliderPanel.innerHTML = "";
+      setView("advanced");
+      return;
+    }
+    const effort = efforts[value];
+    headerActive.setAttribute("data-active", "true");
+    headerMeta.setAttribute("data-inline-model", "false");
+    headerMeta.setAttribute("data-effort-header", "true");
+    headerModel.textContent = selected === "6.2" ? "" : selected;
+    headerEffort.textContent = `${selected} ${effort}`;
+    sliderPanel.setAttribute("data-active", "true");
+    const statusText = `${selected} ${effort}, ${value + 1} of ${efforts.length}.`;
+    sliderPanel.innerHTML =
+      `<span aria-live="polite" id="status" role="status">${statusText}</span>` +
+      `<span id="hint">Use Left and Right arrow keys to adjust power</span>` +
+      `<div data-model-picker-power-slider="" style="height:32px;width:242px">` +
+      `<span dir="ltr" data-orientation="horizontal" aria-disabled="false">` +
+      `<div role="menuitem" aria-describedby="status hint" aria-label="Power" data-reasoning-slider="true" tabindex="0">` +
+      efforts.map((_, i) => `<span data-selected="${i <= value}"></span>`).join("") +
+      `<span role="slider" aria-hidden="true" aria-valuemin="0" aria-valuemax="${efforts.length - 1}" aria-valuenow="${value}"></span>` +
+      `</div></span></div>`;
+  }
+
+  function closeMenu() {
+    menu.hidden = true;
+    menu.setAttribute("data-state", "closed");
+    control.setAttribute("aria-expanded", "false");
+    control.setAttribute("data-state", "closed");
+    control.setAttribute("data-selected-reasoning-effort", inlineDefault ? "medium" : effortAttrs[value]);
+    control.textContent = inlineDefault ? "GPT-6.2" : `${selected} ${efforts[value]}`;
+  }
+
+  control.onclick = () => {
+    menu.hidden = false;
+    menu.setAttribute("data-state", "open");
+    control.setAttribute("aria-expanded", "true");
+    control.setAttribute("data-state", "open");
+    if (inlineDefault || window.brokenNoSliderOnAnyModel) {
+      renderSimple();
+    } else {
+      setView("simple");
+      renderSimple();
+    }
+  };
+
+  toggle.onclick = () => setView("advanced");
+
+  function activateRow(row) {
+    const key = row.getAttribute("data-key");
+    if (key === selected && inlineDefault && !window.checkedRowActivatesSlider) {
+      // Radix DropdownMenuRadioGroup ignores re-selecting the already-checked radio item.
+      closeMenu();
+      return;
+    }
+    selected = key;
+    inlineDefault = false;
+    for (const radio of menu.querySelectorAll('[role="menuitemradio"]')) {
+      const checked = radio === row;
+      radio.setAttribute("aria-checked", String(checked));
+      if (checked) radio.setAttribute("data-model-selected", "true");
+      else radio.removeAttribute("data-model-selected");
+    }
+    if (!window.brokenNoSliderOnAnyModel) {
+      setView("simple");
+    }
+    renderSimple();
+  }
+
+  for (const row of menu.querySelectorAll('[role="menuitemradio"]')) {
+    row.onclick = () => activateRow(row);
+    row.addEventListener("keydown", event => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        activateRow(row);
+      }
+    });
+  }
+
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape") {
+      closeMenu();
+    } else if (!menu.hidden && !inlineDefault && !window.brokenNoSliderOnAnyModel && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+      value = Math.max(0, Math.min(efforts.length - 1, value + (event.key === "ArrowRight" ? 1 : -1)));
+      renderSimple();
+      event.preventDefault();
+    }
+  });
+
+  renderSimple();
+})();</script>
