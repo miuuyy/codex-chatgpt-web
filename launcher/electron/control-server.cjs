@@ -144,7 +144,13 @@ class BrowserControlServer {
           error.code = "manual_browser_inspection_disabled";
           throw error;
         }
-        const result = await host.inspectSession(body?.detectCapabilities === true);
+        if (!body || typeof body !== "object" || Array.isArray(body)) {
+          throw new Error("session inspection requires a JSON object");
+        }
+        if (body.detectCapabilities !== undefined && typeof body.detectCapabilities !== "boolean") {
+          throw new Error("detectCapabilities is invalid");
+        }
+        const result = await host.inspectSession(body.detectCapabilities === true);
         writeJson(response, 200, result);
         return;
       }
