@@ -515,6 +515,42 @@ test("manual start has one explicit bounded body allowance and automatic turns s
   }
 });
 
+test("session inspection rejects invalid payloads before invoking the browser", async () => {
+  const inspections = [];
+  const server = await new BrowserControlServer({
+    logger: { info() {}, warn() {}, error() {} },
+    getBrowserHost: () => ({
+      browserInteractionMode: () => "automatic",
+      inspectSession(detectCapabilities) {
+        inspections.push(detectCapabilities);
+        return { authenticated: true };
+      },
+    }),
+    getPreferences: () => ({}),
+  }).start();
+  const { endpoint, token } = server.descriptor();
+  const inspect = (body) => fetch(`${endpoint}/v1/session/inspect`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  try {
+    const invalid = [
+      null, [], "text", { detectCapabilities: "true" }, { detectCapabilities: null }, { detectCapabilities: 1 },
+    ];
+    for (const body of invalid) {
+      assert.equal((await inspect(body)).status, 400, JSON.stringify(body));
+    }
+    assert.deepEqual(inspections, []);
+    for (const body of [{}, { detectCapabilities: false }, { detectCapabilities: true }]) {
+      assert.equal((await inspect(body)).status, 200);
+    }
+    assert.deepEqual(inspections, [false, false, true]);
+  } finally {
+    await server.close();
+  }
+});
+
 test("manual control rejects session inspection before any browser helper can run", async () => {
   let inspected = false;
   const server = await new BrowserControlServer({
