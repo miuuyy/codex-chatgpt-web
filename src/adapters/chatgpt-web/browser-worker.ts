@@ -81,6 +81,8 @@ import {
   CHATGPT_EFFORT_SLIDER_CONTAINER_SELECTOR,
   activateChatGptEffortMenu,
   readChatGptEffortSnapshot,
+  readChatGptModelAnnouncements,
+  parseChatGptModelAnnouncement,
 } from "../../chatgpt-ui/model-picker";
 import { loginVerificationMarkerPath } from "../../browser-login";
 import {
@@ -3852,12 +3854,30 @@ export class ChatGptBrowserWorker {
     await this.prepareChatSurface(page, undefined, abortSignal);
     const control = await waitForChatGptEffortControl(page, { signal: abortSignal });
     let account = { solAvailable: false, extraHighAvailable: false, proAvailable: false };
+    let modelFamily: BrowserTurn["modelFamily"];
     if (control) {
       try {
         // Smoke owns its model selection; capability inspection only reads the resulting range.
         const activation = await activateChatGptEffortMenu(page, control);
         abortSignal?.throwIfAborted();
-        const selected = await selectChatGptModelFamily(activation, "5.6", () => activateChatGptEffortMenu(page, control));
+        // Latest may announce 6.2 even when the only 5.6 row is Luna. Use the same
+        // family for capability inspection and the verified High turn.
+        const labels = [await control.innerText()];
+        const sliders = await activation.slider.count();
+        if (sliders === 1) labels.push(...await readChatGptModelAnnouncements(activation.slider));
+        const versions = new Set(labels.map(label => parseChatGptModelAnnouncement(label)?.version).filter(Boolean));
+        // A sliderless picker can show only "Medium" until a model is selected (#876).
+        const [version] = versions;
+        if (sliders === 0 && !version) modelFamily = "5.6";
+        else if (sliders <= 1 && versions.size === 1 && (version === "6.2" || version === "6" || version === "5.6")) {
+          modelFamily = version;
+        } else {
+          throw new ChatGptWebAdapterError(
+            "Browser Smoke could not verify the current ChatGPT model. Select a supported model and retry. No message was sent.",
+            { status: 400, errorType: "invalid_request_error", code: "model_version_unavailable", retryable: false },
+          );
+        }
+        const selected = await selectChatGptModelFamily(activation, modelFamily, () => activateChatGptEffortMenu(page, control));
         account = await readChatGptEffortCapabilities(selected, { signal: abortSignal });
       } finally {
         await page.keyboard.press("Escape").catch(() => {});
@@ -3873,7 +3893,7 @@ export class ChatGptBrowserWorker {
     const response = await this.runBrowserTurn({
       traceId,
       modelId,
-      modelFamily: account.solAvailable ? "5.6" : undefined,
+      modelFamily,
       reasoning,
       capabilities,
       prepare: async () => ({ text: CHATGPT_SMOKE_TEXT, images: [], release: () => {} }),

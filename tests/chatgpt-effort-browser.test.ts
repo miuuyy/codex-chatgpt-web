@@ -251,6 +251,55 @@ test.skipIf(!process.env.CHATGPT_DOM_TEST_BROWSER)(`real slider ${scenario} keep
   } finally { await browser.close(); }
 }, 120_000);
 
+test.skipIf(!process.env.CHATGPT_DOM_TEST_BROWSER)("smoke verifies Latest as 6.2 without a 5.6 Sol row", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHATGPT_DOM_TEST_BROWSER, headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setContent(`<form data-chatgpt-composer>
+      <div contenteditable="true" data-composer-markdown role="textbox">Draft</div>
+      <button type="button" data-composer-navigation-target="reasoning" data-selected-reasoning-effort="high"
+        aria-haspopup="menu" aria-controls="picker" aria-expanded="false">6.2 High</button></form>
+      <div id="picker" role="menu" hidden><div data-model-picker-view="simple">
+        <div role="menuitem" data-model-picker-view-toggle="true">6.2 High</div>
+        <span id="status" role="status">6.2 High, 3 of 5.</span>
+        <div role="menuitem" aria-describedby="status">
+          <div data-model-picker-power-slider style="height:30px;width:250px">
+            <span data-orientation="horizontal" aria-disabled="false">
+              ${Array.from({ length: 5 }, (_, i) => `<span data-selected="${i <= 2}"></span>`).join("")}
+              <span role="slider" aria-hidden="true" aria-valuemin="0" aria-valuemax="4" aria-valuenow="2"></span>
+            </span></div></div>
+        <div inert aria-hidden="true">
+          <div role="menuitemradio" aria-checked="true">Latest</div>
+          <div role="menuitemradio" aria-checked="false">6</div>
+          <div role="menuitemradio" aria-checked="false">GPT-5.6 Luna</div>
+        </div>
+      </div></div><script>
+        const control = document.querySelector('button'), menu = document.querySelector('#picker');
+        control.onclick = () => { menu.hidden = false; control.setAttribute('aria-expanded','true'); };
+        document.addEventListener('keydown', e => {
+          if (e.key === 'Escape') { menu.hidden = true; control.setAttribute('aria-expanded','false'); }
+        });
+      </script>`);
+    const worker = Object.create(ChatGptBrowserWorker.prototype);
+    worker.ensurePage = async () => page;
+    worker.prepareChatSurface = async () => {};
+    let turns = 0;
+    worker.runBrowserTurn = async (options: unknown) => {
+      turns++;
+      expect(options).toMatchObject({ modelFamily: "6.2", reasoning: "high", capabilities: { localToolsEnabled: false } });
+      return "CODEX WEB GPT READY";
+    };
+    await worker.smokeTestExclusive();
+    expect(turns).toBe(1);
+    await page.locator("#status").evaluate(node => { node.textContent = "6 High, 3 of 5."; });
+    const failure = await worker.smokeTestExclusive().then(() => undefined, (error: unknown) => error);
+    expect(failure).toMatchObject({ code: "model_version_unavailable", retryable: false });
+    expect(turns).toBe(1);
+    expect(await page.locator("#picker").isVisible()).toBe(false);
+    expect(await page.getByRole("textbox").innerText()).toBe("Draft");
+  } finally { await browser.close(); }
+}, 15_000);
+
 // Sliderless-picker reproduction and initial regression cases contributed in #876.
 for (const scenario of ["immediate", "subtitle", "delayed", "missing-family", "cancelled-slider"])
 test.skipIf(!process.env.CHATGPT_DOM_TEST_BROWSER)(`smoke handles a sliderless default picker (${scenario})`, async () => {
